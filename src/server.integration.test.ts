@@ -33,7 +33,7 @@ const createNotifier = () => {
     postMessage,
     updateMessage: vi.fn(),
     findMessageByMetadata: vi.fn(),
-    findMessagesByMetadata: vi.fn(),
+    findMessagesByMetadata: vi.fn(() => okAsync([])),
     uploadImage: vi.fn(),
   }
   return {

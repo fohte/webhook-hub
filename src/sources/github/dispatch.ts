@@ -14,9 +14,10 @@ import { logger } from '#logger'
 import { setSourceAlertResolved } from '#plugins/tq/alert-source-appearance'
 import { addTqTaskStatus, createAlertTask } from '#plugins/tq/alert-task'
 import { TQ_ORIGINAL_CONTENT_KEY } from '#plugins/tq/alert-task-snapshot'
-import { type TqClient } from '#plugins/tq/tq-client'
+import { type TqClient, type TqTaskRef } from '#plugins/tq/tq-client'
 import {
   SlackApiError,
+  type SlackBlock,
   type SlackMessageContent,
   type SlackMessageMetadata,
   type SlackNotifier,
@@ -77,6 +78,75 @@ const createWorkflowRunAlertMetadata = (
     github_alert_id: randomUUID(),
   },
 })
+
+const readWorkflowRunTaskRef = (message: {
+  eventPayload: Record<string, unknown>
+  content?: SlackMessageContent
+}): TqTaskRef | null => {
+  const id = message.eventPayload['task_id']
+  if (typeof id !== 'string') return null
+
+  const content = message.content
+  if (content === undefined) return null
+
+  const blockTexts = (block: SlackBlock): string[] => {
+    switch (block.type) {
+      case 'header':
+        return [block.text.text]
+      case 'section':
+        return [
+          ...(block.text === undefined ? [] : [block.text.text]),
+          ...(block.fields?.map(({ text }) => text) ?? []),
+        ]
+      case 'context':
+        return block.elements.flatMap((element) =>
+          element.type === 'mrkdwn' || element.type === 'plain_text'
+            ? [element.text]
+            : [],
+        )
+      case 'image':
+        return []
+    }
+  }
+  const text = [
+    content.text,
+    ...(content.blocks?.flatMap(blockTexts) ?? []),
+    ...(content.additionalAttachments ?? []).flatMap((attachment) => [
+      attachment.text,
+      ...(attachment.blocks?.flatMap(blockTexts) ?? []),
+    ]),
+  ]
+  const match = text
+    .map((value) => /\/tasks\/([^|]+)\|tq #(\d+)>/u.exec(value))
+    .find((candidate) => candidate?.[1] === id)
+  if (match === undefined || match === null) return null
+
+  const number = Number(match[2])
+  return Number.isSafeInteger(number) && number > 0 ? { id, number } : null
+}
+
+const findReusableWorkflowRunTask = (
+  ctx: DispatchContext,
+  input: WorkflowRunInput,
+  branch: string,
+): ResultAsync<TqTaskRef | null, SlackApiError> =>
+  ctx.notifier
+    .findMessagesByMetadata(
+      'alert_task',
+      (payload) =>
+        payload['github_repo'] === input.repo &&
+        payload['github_workflow_id'] === input.workflowId &&
+        payload['github_branch'] === branch &&
+        payload['tq_task_status'] !== 'completed',
+      { maxPages: 2 },
+    )
+    .map((messages) => {
+      for (const message of messages) {
+        const task = readWorkflowRunTaskRef(message)
+        if (task !== null) return task
+      }
+      return null
+    })
 
 const resolveWorkflowRunAlerts = (
   ctx: DispatchContext,
@@ -192,11 +262,24 @@ export const dispatch = (
         const { branch } = input
         if (branch === null) return okAsync<DispatchOutcome>('filtered')
 
-        return createAlertTask(ctx.tqClient, note.task, {
+        const extras = {
           delivery_id: ctx.deliveryId,
           event: 'workflow_run',
           repo: note.repo,
-        })
+        }
+        return findReusableWorkflowRunTask(ctx, input, branch)
+          .orElse((error) => {
+            logger.warn(
+              { err: error, ...extras },
+              'github_workflow_alert_lookup_failed',
+            )
+            return okAsync<TqTaskRef | null>(null)
+          })
+          .andThen((existingTask) =>
+            existingTask === null
+              ? createAlertTask(ctx.tqClient, note.task, extras)
+              : okAsync(existingTask),
+          )
           .andThen((task) => {
             const content = addTqTaskStatus(
               note.content,

@@ -76,37 +76,44 @@ const createMessage = (content: SlackMessageContent = legacyContent) => ({
 })
 
 const createNotifier = (
-  message: ReturnType<typeof createMessage> | null = createMessage(),
+  messageInput:
+    | ReturnType<typeof createMessage>
+    | Array<ReturnType<typeof createMessage>>
+    | null = createMessage(),
 ) => {
-  const findMessageByMetadata = vi
-    .fn<SlackNotifier['findMessageByMetadata']>()
-    .mockImplementation((eventTypes, payloadMatcher) => {
-      const allowedEventTypes =
-        typeof eventTypes === 'string' ? [eventTypes] : eventTypes
-      const eventType = message?.content.metadata?.event_type
-      return okAsync(
-        message !== null &&
-          eventType !== undefined &&
-          allowedEventTypes.includes(eventType) &&
-          payloadMatcher(message.eventPayload)
-          ? message
-          : null,
-      )
-    })
+  const messages =
+    messageInput === null
+      ? []
+      : Array.isArray(messageInput)
+        ? messageInput
+        : [messageInput]
   const updateMessage = vi
     .fn<SlackNotifier['updateMessage']>()
     .mockReturnValue(okAsync(undefined))
   const findMessagesByMetadata = vi
     .fn<SlackNotifier['findMessagesByMetadata']>()
-    .mockReturnValue(okAsync([]))
+    .mockImplementation((eventTypes, payloadMatcher) => {
+      const allowedEventTypes =
+        typeof eventTypes === 'string' ? [eventTypes] : eventTypes
+      return okAsync(
+        messages.filter((message) => {
+          const eventType = message.content.metadata?.event_type
+          return (
+            eventType !== undefined &&
+            allowedEventTypes.includes(eventType) &&
+            payloadMatcher(message.eventPayload)
+          )
+        }),
+      )
+    })
   const notifier: SlackNotifier = {
     postMessage: vi.fn(),
     updateMessage,
-    findMessageByMetadata,
+    findMessageByMetadata: vi.fn(),
     findMessagesByMetadata,
     uploadImage: vi.fn(),
   }
-  return { notifier, findMessageByMetadata, updateMessage }
+  return { notifier, findMessagesByMetadata, updateMessage }
 }
 
 const eventFor = (task: Record<string, unknown>) => ({
@@ -182,7 +189,7 @@ describe('dispatchTqTaskStatusChanged', () => {
       extraMetadata: {},
     },
   ])('updates the lower attachment for $name', async (item) => {
-    const { notifier, findMessageByMetadata, updateMessage } = createNotifier()
+    const { notifier, findMessagesByMetadata, updateMessage } = createNotifier()
     const result = await dispatchTqTaskStatusChanged(
       notifier,
       TQ_WEB_URL,
@@ -195,7 +202,7 @@ describe('dispatchTqTaskStatusChanged', () => {
     expect(
       observeDispatch(
         result,
-        findMessageByMetadata.mock.calls.map(([eventTypes]) => eventTypes),
+        findMessagesByMetadata.mock.calls.map(([eventTypes]) => eventTypes),
         updateMessage.mock.calls,
       ),
     ).toEqual({
@@ -245,7 +252,7 @@ describe('dispatchTqTaskStatusChanged', () => {
         },
       },
     }
-    const { notifier, findMessageByMetadata, updateMessage } = createNotifier(
+    const { notifier, findMessagesByMetadata, updateMessage } = createNotifier(
       createMessage(grafanaContent),
     )
     const result = await dispatchTqTaskStatusChanged(
@@ -260,7 +267,7 @@ describe('dispatchTqTaskStatusChanged', () => {
     expect(
       observeDispatch(
         result,
-        findMessageByMetadata.mock.calls.map(([eventTypes]) => eventTypes),
+        findMessagesByMetadata.mock.calls.map(([eventTypes]) => eventTypes),
         updateMessage.mock.calls,
       ),
     ).toEqual({
@@ -305,8 +312,72 @@ describe('dispatchTqTaskStatusChanged', () => {
     })
   })
 
+  it('updates every Slack alert linked to the task', async () => {
+    const first = createMessage()
+    const second = {
+      ...createMessage(),
+      ref: { channel: REF.channel, ts: '789.012' },
+    }
+    const { notifier, findMessagesByMetadata, updateMessage } = createNotifier([
+      first,
+      second,
+    ])
+    const result = await dispatchTqTaskStatusChanged(
+      notifier,
+      TQ_WEB_URL,
+      eventFor({ status: 'completed', statusReason: 'completed' }),
+    ).match(
+      (outcome) => outcome,
+      () => 'error',
+    )
+    const expectedContent: SlackMessageContent = {
+      ...sourceContent,
+      additionalAttachments: [
+        {
+          text: `~${TASK_LINK}~ · completed ${SLACK_DATE}`,
+          color: '#8250df',
+          blocks: [
+            {
+              type: 'context',
+              elements: [
+                {
+                  type: 'mrkdwn',
+                  text: `~${TASK_LINK}~ · completed ${SLACK_DATE}`,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      metadata: {
+        event_type: 'alert_task',
+        event_payload: {
+          task_id: TASK_ID,
+          tq_task_status: 'completed',
+          tq_task_status_reason: 'completed',
+          tq_task_occurred_at: OCCURRED_AT,
+        },
+      },
+    }
+
+    expect(
+      observeDispatch(
+        result,
+        findMessagesByMetadata.mock.calls.map(([eventTypes]) => eventTypes),
+        updateMessage.mock.calls,
+      ),
+    ).toEqual({
+      result: 'notified',
+      lookups: [['alert_task', 'grafana_alert']],
+      updates: [
+        [REF, expectedContent],
+        [{ channel: REF.channel, ts: '789.012' }, expectedContent],
+      ],
+    })
+  })
+
   it('ignores a status event when there is no matching alert', async () => {
-    const { notifier, findMessageByMetadata, updateMessage } =
+    const { notifier, findMessagesByMetadata, updateMessage } =
       createNotifier(null)
     const result = await dispatchTqTaskStatusChanged(
       notifier,
@@ -320,7 +391,7 @@ describe('dispatchTqTaskStatusChanged', () => {
     expect(
       observeDispatch(
         result,
-        findMessageByMetadata.mock.calls.map(([eventTypes]) => eventTypes),
+        findMessagesByMetadata.mock.calls.map(([eventTypes]) => eventTypes),
         updateMessage.mock.calls,
       ),
     ).toEqual({
@@ -331,7 +402,7 @@ describe('dispatchTqTaskStatusChanged', () => {
   })
 
   it('ignores invalid status events without searching Slack history', async () => {
-    const { notifier, findMessageByMetadata, updateMessage } = createNotifier()
+    const { notifier, findMessagesByMetadata, updateMessage } = createNotifier()
     const result = await dispatchTqTaskStatusChanged(notifier, TQ_WEB_URL, {
       event: 'other.event',
     }).match(
@@ -342,7 +413,7 @@ describe('dispatchTqTaskStatusChanged', () => {
     expect(
       observeDispatch(
         result,
-        findMessageByMetadata.mock.calls.map(([eventTypes]) => eventTypes),
+        findMessagesByMetadata.mock.calls.map(([eventTypes]) => eventTypes),
         updateMessage.mock.calls,
       ),
     ).toEqual({ result: 'ignored', lookups: [], updates: [] })
@@ -387,7 +458,7 @@ describe('dispatchTqTaskStatusChanged', () => {
         },
       },
     }
-    const { notifier, findMessageByMetadata, updateMessage } = createNotifier(
+    const { notifier, findMessagesByMetadata, updateMessage } = createNotifier(
       createMessage(foldedContent),
     )
     const result = await dispatchTqTaskStatusChanged(
@@ -402,7 +473,7 @@ describe('dispatchTqTaskStatusChanged', () => {
     expect(
       observeDispatch(
         result,
-        findMessageByMetadata.mock.calls.map(([eventTypes]) => eventTypes),
+        findMessagesByMetadata.mock.calls.map(([eventTypes]) => eventTypes),
         updateMessage.mock.calls,
       ),
     ).toEqual({

@@ -43,7 +43,7 @@ const createNotifier = () => {
     findMessagesByMetadata,
     uploadImage: vi.fn(),
   }
-  return { notifier, findMessageByMetadata, updateMessage }
+  return { notifier, findMessagesByMetadata, updateMessage }
 }
 
 const observeRoute = (
@@ -54,7 +54,7 @@ const observeRoute = (
 
 describe('tq status webhook source', () => {
   it('mounts POST /tq, verifies signatures, and ignores unmatched tasks', async () => {
-    const { notifier, findMessageByMetadata, updateMessage } = createNotifier()
+    const { notifier, findMessagesByMetadata, updateMessage } = createNotifier()
     const app = createApp({
       sources: [createTqStatusSource(SECRET, 'https://tasks.example.test')],
       notifier,
@@ -80,7 +80,7 @@ describe('tq status webhook source', () => {
             body: await invalidResponse.json(),
           },
         ],
-        findMessageByMetadata.mock.calls.map(([eventType]) => eventType),
+        findMessagesByMetadata.mock.calls.map(([eventType]) => eventType),
         updateMessage.mock.calls,
       ),
     ).toEqual({

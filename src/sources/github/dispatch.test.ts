@@ -261,6 +261,25 @@ const observeWorkflowRunDispatch = (
   slackPosts: notifier.postMessage.mock.calls.length,
 })
 
+const observeWorkflowTaskReuse = (
+  outcome: DispatchOutcome,
+  tqClient: ReturnType<typeof createTqClient>,
+  notifier: ReturnType<typeof createNotifier>,
+) => ({
+  outcome,
+  taskCalls: tqClient.createTask.mock.calls,
+  posts: notifier.postMessage.mock.calls.map(([content]) => ({
+    taskId: content.metadata?.event_payload['task_id'],
+    repo: content.metadata?.event_payload['github_repo'],
+    workflowId: content.metadata?.event_payload['github_workflow_id'],
+    branch: content.metadata?.event_payload['github_branch'],
+    runId: content.metadata?.event_payload['github_workflow_run_id'],
+    status: content.metadata?.event_payload['tq_task_status'],
+    statusReason: content.metadata?.event_payload['tq_task_status_reason'],
+    taskAttachment: content.additionalAttachments?.map(({ text }) => text),
+  })),
+})
+
 const observeCancelledWorkflowRunDispatch = (
   outcome: DispatchOutcome,
   tqClient: ReturnType<typeof createTqClient>,
@@ -461,6 +480,153 @@ const issuesPayload = (overrides: {
 })
 
 describe('dispatch (workflow_run)', () => {
+  it.each(['failure', 'cancelled'])(
+    'reuses a matching task for a %s run when it has not been completed',
+    async (conclusion) => {
+      const notifier = createNotifier()
+      const tqClient = createTqClient()
+      const completedAlert = workflowAlertContent({
+        alertId: 'previous-completed',
+        runId: 80,
+        repo: 'sample-org/ci-app',
+        workflowId: 73,
+        branch: 'generated-sync-target',
+        taskId: '11111111-1111-4111-8111-111111111111',
+        taskNumber: 711,
+      })
+      const wrongBranchAlert = workflowAlertContent({
+        alertId: 'previous-other-branch',
+        runId: 81,
+        repo: 'sample-org/ci-app',
+        workflowId: 73,
+        branch: 'release',
+        taskId: '22222222-2222-4222-8222-222222222222',
+        taskNumber: 712,
+      })
+      const wrongWorkflowAlert = workflowAlertContent({
+        alertId: 'previous-other-workflow',
+        runId: 81,
+        repo: 'sample-org/ci-app',
+        workflowId: 74,
+        branch: 'generated-sync-target',
+        taskId: '44444444-4444-4444-8444-444444444444',
+        taskNumber: 714,
+      })
+      const wrongRepoAlert = workflowAlertContent({
+        alertId: 'previous-other-repo',
+        runId: 81,
+        repo: 'sample-org/other-app',
+        workflowId: 73,
+        branch: 'generated-sync-target',
+        taskId: '55555555-5555-4555-8555-555555555555',
+        taskNumber: 715,
+      })
+      const openAlert = workflowAlertContent({
+        alertId: 'previous-open',
+        runId: 82,
+        repo: 'sample-org/ci-app',
+        workflowId: 73,
+        branch: 'generated-sync-target',
+        taskId: '33333333-3333-4333-8333-333333333333',
+        taskNumber: 713,
+      })
+      const legacyStatusAlert: SlackMessageContent = {
+        text: `${openAlert.text}\n<https://tq.example.test/tasks/33333333-3333-4333-8333-333333333333|tq #713> · todo`,
+        ...(openAlert.color === undefined ? {} : { color: openAlert.color }),
+        ...(openAlert.blocks === undefined ? {} : { blocks: openAlert.blocks }),
+        ...(openAlert.metadata === undefined
+          ? {}
+          : { metadata: openAlert.metadata }),
+      }
+      const messages = [
+        workflowAlertMessage('completed', completedAlert, {
+          ...completedAlert.metadata?.event_payload,
+          tq_task_status: 'completed',
+        }),
+        workflowAlertMessage('wrong-branch', wrongBranchAlert),
+        workflowAlertMessage('wrong-workflow', wrongWorkflowAlert),
+        workflowAlertMessage('wrong-repo', wrongRepoAlert),
+        workflowAlertMessage('open', legacyStatusAlert),
+      ]
+      notifier.findMessagesByMetadata.mockImplementation(
+        (_eventType, matcher) =>
+          okAsync(
+            messages
+              .filter((message) => matcher(message.eventPayload))
+              .map((message) => ({
+                ref: message.ref,
+                eventPayload: message.eventPayload,
+                ...(message.content === undefined
+                  ? {}
+                  : { content: message.content }),
+              })),
+          ),
+      )
+
+      const outcome = await dispatchOutcome(
+        createContext(
+          'workflow_run',
+          notifier,
+          tqClient,
+          TQ_WEB_URL,
+          undefined,
+          [{ repo: 'sample-org/*', branch: 'generated-sync*' }],
+        ),
+        {
+          name: 'workflow_run',
+          payload: workflowRunPayload({
+            repo: 'sample-org/ci-app',
+            repoOwner: 'sample-org',
+            repoName: 'ci-app',
+            workflowId: 73,
+            workflowName: 'CI Pipeline',
+            branch: 'generated-sync-target',
+            runId: 83,
+            conclusion,
+          }),
+        },
+      )
+
+      expect(observeWorkflowTaskReuse(outcome, tqClient, notifier)).toEqual({
+        outcome: 'notified',
+        taskCalls: [],
+        posts: [
+          {
+            taskId: '33333333-3333-4333-8333-333333333333',
+            repo: 'sample-org/ci-app',
+            workflowId: 73,
+            branch: 'generated-sync-target',
+            runId: 83,
+            status: 'todo',
+            statusReason: 'none',
+            taskAttachment: [
+              '<https://tq.fohte.net/tasks/33333333-3333-4333-8333-333333333333|tq #713> · todo',
+            ],
+          },
+        ],
+      })
+    },
+  )
+
+  it('creates a new task when Slack alert lookup fails', async () => {
+    const notifier = createNotifier()
+    const tqClient = createTqClient()
+    notifier.findMessagesByMetadata.mockReturnValue(
+      errAsync(new SlackApiError('Slack history unavailable')),
+    )
+
+    const outcome = await dispatchOutcome(
+      createContext('workflow_run', notifier, tqClient),
+      { name: 'workflow_run', payload: workflowRunPayload({}) },
+    )
+
+    expect(observeWorkflowRunDispatch(outcome, tqClient, notifier)).toEqual({
+      outcome: 'notified',
+      taskCalls: 1,
+      slackPosts: 1,
+    })
+  })
+
   it('posts to Slack and returns notified for a failed run on the default branch', async () => {
     const notifier = createNotifier()
     const tqClient = createTqClient()
