@@ -171,6 +171,70 @@ const normalizePostMessageCalls = (
 ): Array<[SlackMessageContent]> =>
   calls.map(([content]) => [normalizeAlertContent(content)])
 
+const expectedWorkflowRunAlertPost = (options: {
+  repo: string
+  workflow: string
+  workflowId: number
+  branch: string
+  runId: number
+  runUrl: string
+  conclusion: 'failure' | 'cancelled'
+  taskId: string
+  taskNumber: number
+}): SlackMessageContent => {
+  const state = options.conclusion === 'cancelled' ? 'cancelled' : 'failed'
+  const header = `🚨 ${options.workflow} ${state}`
+  const taskLink = `<${TQ_WEB_URL}/tasks/${options.taskId}|tq #${String(options.taskNumber)}>`
+  return {
+    text: header,
+    color: '#d73a49',
+    blocks: [
+      { type: 'header', text: { type: 'plain_text', text: header } },
+      {
+        type: 'section',
+        fields: [
+          { type: 'mrkdwn', text: `*Repository*\n${options.repo}` },
+          { type: 'mrkdwn', text: '*起点の PR*\nfix: something' },
+          { type: 'mrkdwn', text: '*失敗箇所*\n不明' },
+          { type: 'mrkdwn', text: '*トリガー*\npush' },
+        ],
+      },
+      {
+        type: 'context',
+        elements: [{ type: 'mrkdwn', text: `<${options.runUrl}|View run>` }],
+      },
+    ],
+    metadata: {
+      event_type: 'alert_task',
+      event_payload: {
+        task_id: options.taskId,
+        task_number: options.taskNumber,
+        tq_task_status: 'todo',
+        tq_task_status_reason: 'none',
+        github_repo: options.repo,
+        github_workflow_id: options.workflowId,
+        github_branch: options.branch,
+        github_workflow_run_id: options.runId,
+        github_alert_id: 'normalized-alert-id',
+      },
+    },
+    additionalAttachments: [
+      {
+        text: `${taskLink} · todo`,
+        color: '#2eb67d',
+        blocks: [
+          {
+            type: 'context',
+            elements: [{ type: 'mrkdwn', text: `${taskLink} · todo` }],
+          },
+        ],
+      },
+    ],
+    username: 'GitHub CI',
+    iconUrl: 'https://avatars.githubusercontent.com/in/15368',
+  }
+}
+
 const foldedWorkflowAlertContent = (
   content: SlackMessageContent,
 ): SlackMessageContent => ({
@@ -268,16 +332,17 @@ const observeWorkflowTaskReuse = (
 ) => ({
   outcome,
   taskCalls: tqClient.createTask.mock.calls,
-  posts: notifier.postMessage.mock.calls.map(([content]) => ({
-    taskId: content.metadata?.event_payload['task_id'],
-    repo: content.metadata?.event_payload['github_repo'],
-    workflowId: content.metadata?.event_payload['github_workflow_id'],
-    branch: content.metadata?.event_payload['github_branch'],
-    runId: content.metadata?.event_payload['github_workflow_run_id'],
-    status: content.metadata?.event_payload['tq_task_status'],
-    statusReason: content.metadata?.event_payload['tq_task_status_reason'],
-    taskAttachment: content.additionalAttachments?.map(({ text }) => text),
-  })),
+  postMessageCalls: normalizePostMessageCalls(notifier.postMessage.mock.calls),
+})
+
+const observeConcurrentWorkflowRun = (
+  outcomes: DispatchOutcome[],
+  tqClient: ReturnType<typeof createTqClient>,
+  notifier: ReturnType<typeof createNotifier>,
+) => ({
+  outcomes,
+  taskCalls: tqClient.createTask.mock.calls,
+  postMessageCalls: normalizePostMessageCalls(notifier.postMessage.mock.calls),
 })
 
 const observeCancelledWorkflowRunDispatch = (
@@ -480,7 +545,7 @@ const issuesPayload = (overrides: {
 })
 
 describe('dispatch (workflow_run)', () => {
-  it.each(['failure', 'cancelled'])(
+  it.each(['failure', 'cancelled'] as const)(
     'reuses a matching task for a %s run when it has not been completed',
     async (conclusion) => {
       const notifier = createNotifier()
@@ -530,14 +595,6 @@ describe('dispatch (workflow_run)', () => {
         taskId: '33333333-3333-4333-8333-333333333333',
         taskNumber: 713,
       })
-      const legacyStatusAlert: SlackMessageContent = {
-        text: `${openAlert.text}\n<https://tq.example.test/tasks/33333333-3333-4333-8333-333333333333|tq #713> · todo`,
-        ...(openAlert.color === undefined ? {} : { color: openAlert.color }),
-        ...(openAlert.blocks === undefined ? {} : { blocks: openAlert.blocks }),
-        ...(openAlert.metadata === undefined
-          ? {}
-          : { metadata: openAlert.metadata }),
-      }
       const messages = [
         workflowAlertMessage('completed', completedAlert, {
           ...completedAlert.metadata?.event_payload,
@@ -546,7 +603,7 @@ describe('dispatch (workflow_run)', () => {
         workflowAlertMessage('wrong-branch', wrongBranchAlert),
         workflowAlertMessage('wrong-workflow', wrongWorkflowAlert),
         workflowAlertMessage('wrong-repo', wrongRepoAlert),
-        workflowAlertMessage('open', legacyStatusAlert),
+        workflowAlertMessage('open', openAlert),
       ]
       notifier.findMessagesByMetadata.mockImplementation(
         (_eventType, matcher) =>
@@ -582,6 +639,7 @@ describe('dispatch (workflow_run)', () => {
             workflowName: 'CI Pipeline',
             branch: 'generated-sync-target',
             runId: 83,
+            runUrl: 'https://github.com/sample-org/ci-app/actions/runs/83',
             conclusion,
           }),
         },
@@ -590,23 +648,134 @@ describe('dispatch (workflow_run)', () => {
       expect(observeWorkflowTaskReuse(outcome, tqClient, notifier)).toEqual({
         outcome: 'notified',
         taskCalls: [],
-        posts: [
-          {
-            taskId: '33333333-3333-4333-8333-333333333333',
-            repo: 'sample-org/ci-app',
-            workflowId: 73,
-            branch: 'generated-sync-target',
-            runId: 83,
-            status: 'todo',
-            statusReason: 'none',
-            taskAttachment: [
-              '<https://tq.fohte.net/tasks/33333333-3333-4333-8333-333333333333|tq #713> · todo',
-            ],
-          },
+        postMessageCalls: [
+          [
+            expectedWorkflowRunAlertPost({
+              repo: 'sample-org/ci-app',
+              workflow: 'CI Pipeline',
+              workflowId: 73,
+              branch: 'generated-sync-target',
+              runId: 83,
+              runUrl: 'https://github.com/sample-org/ci-app/actions/runs/83',
+              conclusion,
+              taskId: '33333333-3333-4333-8333-333333333333',
+              taskNumber: 713,
+            }),
+          ],
         ],
       })
     },
   )
+
+  it('serializes concurrent failures for the same workflow branch', async () => {
+    const notifier = createNotifier()
+    const tqClient = createTqClient()
+    let postedContent: SlackMessageContent | undefined
+    notifier.findMessagesByMetadata.mockImplementation(
+      (_eventType, matcher) => {
+        if (postedContent?.metadata === undefined) return okAsync([])
+        const eventPayload = postedContent.metadata.event_payload
+        return okAsync(
+          matcher(eventPayload)
+            ? [
+                {
+                  ref: { channel: 'C1', ts: 'first-alert' },
+                  eventPayload,
+                  content: postedContent,
+                },
+              ]
+            : [],
+        )
+      },
+    )
+    notifier.postMessage.mockImplementation((content) => {
+      postedContent = content
+      return okAsync({ channel: 'C1', ts: 'first-alert' })
+    })
+    const context = createContext('workflow_run', notifier, tqClient)
+    const firstRun = workflowRunPayload({
+      repo: 'sample-org/ci-app',
+      repoOwner: 'sample-org',
+      repoName: 'ci-app',
+      workflowId: 73,
+      workflowName: 'CI Pipeline',
+      branch: 'main',
+      runId: 91,
+      runUrl: 'https://github.com/sample-org/ci-app/actions/runs/91',
+    })
+    const secondRun = workflowRunPayload({
+      repo: 'sample-org/ci-app',
+      repoOwner: 'sample-org',
+      repoName: 'ci-app',
+      workflowId: 73,
+      workflowName: 'CI Pipeline',
+      branch: 'main',
+      runId: 92,
+      runUrl: 'https://github.com/sample-org/ci-app/actions/runs/92',
+    })
+    const outcomes = await Promise.all([
+      dispatchOutcome(context, { name: 'workflow_run', payload: firstRun }),
+      dispatchOutcome(context, { name: 'workflow_run', payload: secondRun }),
+    ])
+
+    expect(observeConcurrentWorkflowRun(outcomes, tqClient, notifier)).toEqual({
+      outcomes: ['notified', 'notified'],
+      taskCalls: [
+        [
+          {
+            title: 'sample-org/ci-app: CI Pipeline が失敗',
+            description: `## なぜやるか
+
+sample-org/ci-app の main で CI Pipeline が失敗している。
+
+- 起点の PR: fix: something
+- トリガー: push
+
+## やること
+
+失敗箇所を直す。
+
+- 失敗箇所: 不明
+- Run: https://github.com/sample-org/ci-app/actions/runs/91
+
+## 完了条件
+
+- [ ] main の CI Pipeline が成功する`,
+            context: 'personal',
+            labels: ['alert/ci', 'dev/ci-app'],
+          },
+        ],
+      ],
+      postMessageCalls: [
+        [
+          expectedWorkflowRunAlertPost({
+            repo: 'sample-org/ci-app',
+            workflow: 'CI Pipeline',
+            workflowId: 73,
+            branch: 'main',
+            runId: 91,
+            runUrl: 'https://github.com/sample-org/ci-app/actions/runs/91',
+            conclusion: 'failure',
+            taskId: TQ_TASK_REF.id,
+            taskNumber: TQ_TASK_REF.number,
+          }),
+        ],
+        [
+          expectedWorkflowRunAlertPost({
+            repo: 'sample-org/ci-app',
+            workflow: 'CI Pipeline',
+            workflowId: 73,
+            branch: 'main',
+            runId: 92,
+            runUrl: 'https://github.com/sample-org/ci-app/actions/runs/92',
+            conclusion: 'failure',
+            taskId: TQ_TASK_REF.id,
+            taskNumber: TQ_TASK_REF.number,
+          }),
+        ],
+      ],
+    })
+  })
 
   it('creates a new task when Slack alert lookup fails', async () => {
     const notifier = createNotifier()
@@ -620,10 +789,49 @@ describe('dispatch (workflow_run)', () => {
       { name: 'workflow_run', payload: workflowRunPayload({}) },
     )
 
-    expect(observeWorkflowRunDispatch(outcome, tqClient, notifier)).toEqual({
+    expect(observeWorkflowTaskReuse(outcome, tqClient, notifier)).toEqual({
       outcome: 'notified',
-      taskCalls: 1,
-      slackPosts: 1,
+      taskCalls: [
+        [
+          {
+            title: 'fohte/example: CI が失敗',
+            description: `## なぜやるか
+
+fohte/example の main で CI が失敗している。
+
+- 起点の PR: fix: something
+- トリガー: push
+
+## やること
+
+失敗箇所を直す。
+
+- 失敗箇所: 不明
+- Run: https://github.com/fohte/example/actions/runs/1
+
+## 完了条件
+
+- [ ] main の CI が成功する`,
+            context: 'personal',
+            labels: ['alert/ci', 'dev/example'],
+          },
+        ],
+      ],
+      postMessageCalls: [
+        [
+          expectedWorkflowRunAlertPost({
+            repo: 'fohte/example',
+            workflow: 'CI',
+            workflowId: 101,
+            branch: 'main',
+            runId: 1,
+            runUrl: 'https://github.com/fohte/example/actions/runs/1',
+            conclusion: 'failure',
+            taskId: TQ_TASK_REF.id,
+            taskNumber: TQ_TASK_REF.number,
+          }),
+        ],
+      ],
     })
   })
 
@@ -721,6 +929,7 @@ fohte/example の main で CI が失敗している。
               event_type: 'alert_task',
               event_payload: {
                 task_id: '00000000-0000-4000-8000-000000000001',
+                task_number: 42,
                 tq_task_status: 'todo',
                 tq_task_status_reason: 'none',
                 github_repo: 'fohte/example',

@@ -71,7 +71,7 @@ Firing notifications show the alert name, summary, available Panel link, and any
 
 ### tq (`POST /tq`)
 
-Header: `X-Tq-Signature-256` in `sha256=<hex>` form. The signature is an HMAC-SHA256 of the raw body against `TQ_WEBHOOK_SECRET`, compared with `timingSafeEqual` (`src/sources/tq-status/verify.ts`). `task.status_changed` updates the matching CI, Sentry, or Grafana notification by its tq task ID. The lookup searches the most recent 1,000 Slack channel messages; events without a matching alert notification in that history are ignored.
+Header: `X-Tq-Signature-256` in `sha256=<hex>` form. The signature is an HMAC-SHA256 of the raw body against `TQ_WEBHOOK_SECRET`, compared with `timingSafeEqual` (`src/sources/tq-status/verify.ts`). `task.status_changed` updates every matching CI, Sentry, or Grafana notification by its tq task ID. The lookup searches the most recent 1,000 Slack channel messages; events without a matching alert notification in that history are ignored.
 
 ## Notification rules
 
@@ -103,6 +103,8 @@ The message is posted as a Slack attachment with a red border, containing Block 
 The message is posted with a custom bot identity (username `GitHub CI`, GitHub Actions' avatar), requiring the `chat:write.customize` Slack scope.
 
 The PR and step lookups use the GitHub REST API via octo-sts. A failed PR lookup on `push` falls back to the commit message's first line, and an unavailable failed or cancelled step displays `不明`; the notification still posts in either case. Cancelled runs are excluded when the jobs list is empty or a job annotation starts with `Canceling since a higher priority waiting request`, which identifies runs replaced by a concurrency request.
+
+Failure and cancellation alerts reuse the first task found in the latest 400 Slack channel messages for the same repository, workflow, and branch, unless its metadata says the task is complete. The repo/workflow/branch lookup, optional task creation, and Slack post are serialized per key within one process. A Slack lookup error falls back to creating a task so the alert still posts.
 
 A successful run on the default branch or a configured branch folds unresolved workflow run alerts for the same repository, workflow, and branch. Configured branch matching ignores `actor`, so a human push can resolve an alert created by a bot push. It only folds alerts from runs whose run ID is less than or equal to the successful run, so a delayed success cannot fold a newer alert. A later eligible failure or cancellation posts a new alert and leaves earlier folded alerts folded. Slack history lookup is limited to the latest 400 channel messages.
 

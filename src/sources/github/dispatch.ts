@@ -7,7 +7,7 @@ import type {
   StarCreatedEvent,
   WorkflowRunCompletedEvent,
 } from '@octokit/webhooks-types'
-import { errAsync, okAsync, type ResultAsync } from 'neverthrow'
+import { errAsync, okAsync, type Result, ResultAsync } from 'neverthrow'
 
 import type { GitHubClient } from '#github-client'
 import { logger } from '#logger'
@@ -57,6 +57,55 @@ export interface DispatchContext {
   ciAlertRules: CiAlertRule[]
 }
 
+const workflowRunAlertLocks = new WeakMap<
+  SlackNotifier,
+  Map<string, Promise<void>>
+>()
+
+const withWorkflowRunAlertLock = (
+  ctx: DispatchContext,
+  input: WorkflowRunInput,
+  branch: string,
+  dispatchAlert: () => ResultAsync<DispatchOutcome, SlackApiError>,
+): ResultAsync<DispatchOutcome, SlackApiError> => {
+  const locks =
+    workflowRunAlertLocks.get(ctx.notifier) ?? new Map<string, Promise<void>>()
+  workflowRunAlertLocks.set(ctx.notifier, locks)
+
+  const key = JSON.stringify([input.repo, input.workflowId, branch])
+  const previous = locks.get(key) ?? Promise.resolve()
+  let release = () => {}
+  const lock = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  locks.set(key, lock)
+
+  const finish = (): void => {
+    if (locks.get(key) === lock) {
+      locks.delete(key)
+      if (locks.size === 0) workflowRunAlertLocks.delete(ctx.notifier)
+    }
+    release()
+  }
+
+  const queuedDispatch: Promise<Result<DispatchOutcome, SlackApiError>> =
+    previous.then(async () => await dispatchAlert())
+
+  return ResultAsync.fromPromise(
+    queuedDispatch,
+    (cause) => new SlackApiError('failed to dispatch workflow alert', cause),
+  )
+    .andThen((result) => result)
+    .map((outcome) => {
+      finish()
+      return outcome
+    })
+    .mapErr((error) => {
+      finish()
+      return error
+    })
+}
+
 interface ParsedEvent {
   name: string
   payload: unknown
@@ -66,11 +115,11 @@ const createWorkflowRunAlertMetadata = (
   input: Pick<WorkflowRunInput, 'repo' | 'workflowId' | 'runId'> & {
     branch: string
   },
-  taskId: string | null,
+  task: TqTaskRef | null,
 ): SlackMessageMetadata => ({
   event_type: 'alert_task',
   event_payload: {
-    ...(taskId === null ? {} : { task_id: taskId }),
+    ...(task === null ? {} : { task_id: task.id, task_number: task.number }),
     github_repo: input.repo,
     github_workflow_id: input.workflowId,
     github_branch: input.branch,
@@ -85,6 +134,15 @@ const readWorkflowRunTaskRef = (message: {
 }): TqTaskRef | null => {
   const id = message.eventPayload['task_id']
   if (typeof id !== 'string') return null
+
+  const taskNumber = message.eventPayload['task_number']
+  if (
+    typeof taskNumber === 'number' &&
+    Number.isSafeInteger(taskNumber) &&
+    taskNumber > 0
+  ) {
+    return { id, number: taskNumber }
+  }
 
   const content = message.content
   if (content === undefined) return null
@@ -267,49 +325,51 @@ export const dispatch = (
           event: 'workflow_run',
           repo: note.repo,
         }
-        return findReusableWorkflowRunTask(ctx, input, branch)
-          .orElse((error) => {
-            logger.warn(
-              { err: error, ...extras },
-              'github_workflow_alert_lookup_failed',
+        return withWorkflowRunAlertLock(ctx, input, branch, () =>
+          findReusableWorkflowRunTask(ctx, input, branch)
+            .orElse((error) => {
+              logger.warn(
+                { err: error, ...extras },
+                'github_workflow_alert_lookup_failed',
+              )
+              return okAsync<TqTaskRef | null>(null)
+            })
+            .andThen((existingTask) =>
+              existingTask === null
+                ? createAlertTask(ctx.tqClient, note.task, extras)
+                : okAsync(existingTask),
             )
-            return okAsync<TqTaskRef | null>(null)
-          })
-          .andThen((existingTask) =>
-            existingTask === null
-              ? createAlertTask(ctx.tqClient, note.task, extras)
-              : okAsync(existingTask),
-          )
-          .andThen((task) => {
-            const content = addTqTaskStatus(
-              note.content,
-              task,
-              ctx.tqWebUrl,
-              createWorkflowRunAlertMetadata(
+            .andThen((task) => {
+              const content = addTqTaskStatus(
+                note.content,
+                task,
+                ctx.tqWebUrl,
+                createWorkflowRunAlertMetadata(
+                  {
+                    repo: input.repo,
+                    workflowId: input.workflowId,
+                    branch,
+                    runId: input.runId,
+                  },
+                  task,
+                ),
+              )
+              return ctx.notifier.postMessage(content)
+            })
+            .map((): DispatchOutcome => {
+              logger.info(
                 {
-                  repo: input.repo,
-                  workflowId: input.workflowId,
-                  branch,
-                  runId: input.runId,
+                  delivery_id: ctx.deliveryId,
+                  event: 'workflow_run',
+                  repo: note.repo,
+                  workflow: note.workflow,
+                  url: note.url,
                 },
-                task?.id ?? null,
-              ),
-            )
-            return ctx.notifier.postMessage(content)
-          })
-          .map((): DispatchOutcome => {
-            logger.info(
-              {
-                delivery_id: ctx.deliveryId,
-                event: 'workflow_run',
-                repo: note.repo,
-                workflow: note.workflow,
-                url: note.url,
-              },
-              'slack_notified',
-            )
-            return 'notified'
-          })
+                'slack_notified',
+              )
+              return 'notified'
+            }),
+        )
       })
     }
     case 'pull_request': {
