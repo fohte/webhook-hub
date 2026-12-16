@@ -13,6 +13,7 @@ import { serve } from '@hono/node-server'
 
 import { loadConfig } from '#config'
 import { createGitHubClient } from '#github-client'
+import { createGitHubWorkflowDispatcher } from '#github-workflow-dispatcher'
 import { logger } from '#logger'
 import { createTqClient } from '#plugins/tq/tq-client'
 import { createApp } from '#server'
@@ -21,6 +22,7 @@ import { checkSlackScopesAtStartup } from '#slack-startup'
 import { createGithubSource } from '#sources/github/index'
 import { createGrafanaSource } from '#sources/grafana/index'
 import { createGrafanaPanelImageRenderer } from '#sources/grafana/panel-image'
+import { createMailpitSource } from '#sources/mailpit/index'
 import { createSentrySource } from '#sources/sentry/index'
 import { createTqStatusSource } from '#sources/tq-status/index'
 
@@ -50,25 +52,41 @@ const main = (): void => {
   const octoStsTokenCache = createOctoStsTokenCache(config.octoSts)
   const githubClient = createGitHubClient(octoStsTokenCache)
   const tqClient = createTqClient(config.tqApiUrl)
+  const sources = [
+    createGithubSource(
+      config.githubWebhookSecret,
+      config.slackActivityChannel,
+      githubClient,
+      tqClient,
+      config.tqWebUrl,
+      config.ciAlertRules,
+    ),
+    createSentrySource(config.sentryWebhookSecret, tqClient, config.tqWebUrl),
+    createGrafanaSource(
+      config.grafanaWebhookSecret,
+      tqClient,
+      config.tqWebUrl,
+      panelImageRenderer,
+    ),
+    createTqStatusSource(config.tqWebhookSecret, config.tqWebUrl),
+  ]
+  if (config.mailpit !== undefined) {
+    const infraOctoStsTokenCache = createOctoStsTokenCache(
+      config.mailpit.octoSts,
+    )
+    const githubWorkflowDispatcher = createGitHubWorkflowDispatcher(
+      infraOctoStsTokenCache,
+    )
+    sources.push(
+      createMailpitSource(
+        githubWorkflowDispatcher,
+        config.mailpit.webhookUsername,
+        config.mailpit.webhookPassword,
+      ),
+    )
+  }
   const app = createApp({
-    sources: [
-      createGithubSource(
-        config.githubWebhookSecret,
-        config.slackActivityChannel,
-        githubClient,
-        tqClient,
-        config.tqWebUrl,
-        config.ciAlertRules,
-      ),
-      createSentrySource(config.sentryWebhookSecret, tqClient, config.tqWebUrl),
-      createGrafanaSource(
-        config.grafanaWebhookSecret,
-        tqClient,
-        config.tqWebUrl,
-        panelImageRenderer,
-      ),
-      createTqStatusSource(config.tqWebhookSecret, config.tqWebUrl),
-    ],
+    sources,
     notifier,
   })
   const server = serve({ fetch: app.fetch, port: config.port }, (info) => {

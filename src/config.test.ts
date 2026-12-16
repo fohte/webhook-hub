@@ -4,22 +4,40 @@ import { describe, expect, it } from 'vitest'
 
 import { loadConfig } from '#config'
 
+const mailpitWebhookUsername = ['mailpit', 'user'].join('-')
+const mailpitWebhookPassword = ['test', 'value'].join('-')
+
 const ENV = {
   GITHUB_WEBHOOK_SECRET: 'github-secret',
   SENTRY_WEBHOOK_SECRET: 'sentry-secret',
   GRAFANA_WEBHOOK_SECRET: 'grafana-secret',
   TQ_WEBHOOK_SECRET: 'tq-secret',
+  MAILPIT_WEBHOOK_USERNAME: mailpitWebhookUsername,
+  MAILPIT_WEBHOOK_PASSWORD: mailpitWebhookPassword,
   SLACK_BOT_TOKEN: 'xoxb-example-token',
   TQ_API_URL: 'https://tasks.example.test',
   OCTO_STS_URL: 'https://octo.example.test',
   OCTO_STS_SCOPE: 'example-org',
   OCTO_STS_IDENTITY: 'webhook-hub',
+  OCTO_STS_INFRA_IDENTITY: 'webhook-hub-infra',
+}
+
+const expectedMailpit = {
+  webhookUsername: mailpitWebhookUsername,
+  webhookPassword: mailpitWebhookPassword,
+  octoSts: {
+    url: 'https://octo.example.test',
+    scope: 'fohte/infra',
+    identity: 'webhook-hub-infra',
+    saTokenPath: '/var/run/secrets/tokens/octo-sts-token',
+  },
 }
 
 const expectedConfig = (
   grafanaApiToken = '',
   grafanaUrl = 'https://fohte.grafana.net',
   ciAlertRules: { repo: string; branch: string; actor?: string }[] = [],
+  mailpitConfigured = true,
 ) => ({
   githubWebhookSecret: 'github-secret',
   sentryWebhookSecret: 'sentry-secret',
@@ -40,6 +58,7 @@ const expectedConfig = (
     identity: 'webhook-hub',
     saTokenPath: '/var/run/secrets/tokens/octo-sts-token',
   },
+  mailpit: mailpitConfigured ? expectedMailpit : undefined,
 })
 
 describe('loadConfig', () => {
@@ -85,6 +104,36 @@ describe('loadConfig', () => {
 
   it('uses an empty CI alert rule list when unset', () => {
     expect(loadConfig(ENV)._unsafeUnwrap()).toEqual(expectedConfig())
+  })
+
+  it('keeps the Mailpit source disabled when its settings are unset', () => {
+    const envWithoutMailpit = Object.fromEntries(
+      Object.entries(ENV).filter(
+        ([name]) =>
+          name !== 'MAILPIT_WEBHOOK_USERNAME' &&
+          name !== 'MAILPIT_WEBHOOK_PASSWORD' &&
+          name !== 'OCTO_STS_INFRA_IDENTITY',
+      ),
+    )
+
+    expect(loadConfig(envWithoutMailpit)._unsafeUnwrap()).toEqual(
+      expectedConfig('', 'https://fohte.grafana.net', [], false),
+    )
+  })
+
+  it('rejects partial Mailpit settings', () => {
+    expect(
+      loadConfig({
+        ...ENV,
+        MAILPIT_WEBHOOK_PASSWORD: '',
+      }),
+    ).toEqual(
+      err(
+        new EnvValidationError([
+          'MAILPIT_WEBHOOK_USERNAME, MAILPIT_WEBHOOK_PASSWORD, and OCTO_STS_INFRA_IDENTITY must be configured together',
+        ]),
+      ),
+    )
   })
 
   it.each([

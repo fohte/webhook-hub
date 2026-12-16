@@ -59,7 +59,7 @@ const reportUnexpectedError = (
 const reportDispatchFailure = (
   source: string,
   context: SourceContext,
-  dispatchErr: unknown,
+  dispatchErr: Error,
 ): void => {
   const wrapped = new WebhookDispatchError(
     `failed to dispatch ${source} webhook`,
