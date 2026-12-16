@@ -13,6 +13,7 @@ import { serve } from '@hono/node-server'
 
 import { loadConfig } from '#config'
 import { createGitHubClient } from '#github-client'
+import { createGitHubWorkflowDispatcher } from '#github-workflow-dispatcher'
 import { logger } from '#logger'
 import { createTqClient } from '#plugins/tq/tq-client'
 import { createApp } from '#server'
@@ -21,6 +22,7 @@ import { checkSlackScopesAtStartup } from '#slack-startup'
 import { createGithubSource } from '#sources/github/index'
 import { createGrafanaSource } from '#sources/grafana/index'
 import { createGrafanaPanelImageRenderer } from '#sources/grafana/panel-image'
+import { createMailpitSource } from '#sources/mailpit/index'
 import { createSentrySource } from '#sources/sentry/index'
 import { createTqStatusSource } from '#sources/tq-status/index'
 
@@ -48,7 +50,11 @@ const main = (): void => {
     logger.warn({}, 'grafana_panel_images_disabled')
   }
   const octoStsTokenCache = createOctoStsTokenCache(config.octoSts)
+  const infraOctoStsTokenCache = createOctoStsTokenCache(config.infraOctoSts)
   const githubClient = createGitHubClient(octoStsTokenCache)
+  const githubWorkflowDispatcher = createGitHubWorkflowDispatcher(
+    infraOctoStsTokenCache,
+  )
   const tqClient = createTqClient(config.tqApiUrl)
   const app = createApp({
     sources: [
@@ -68,6 +74,11 @@ const main = (): void => {
         panelImageRenderer,
       ),
       createTqStatusSource(config.tqWebhookSecret, config.tqWebUrl),
+      createMailpitSource(
+        githubWorkflowDispatcher,
+        config.mailpitWebhookUsername,
+        config.mailpitWebhookPassword,
+      ),
     ],
     notifier,
   })

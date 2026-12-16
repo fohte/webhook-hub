@@ -4,16 +4,22 @@ import { describe, expect, it } from 'vitest'
 
 import { loadConfig } from '#config'
 
+const mailpitWebhookUsername = ['mailpit', 'user'].join('-')
+const mailpitWebhookPassword = ['test', 'value'].join('-')
+
 const ENV = {
   GITHUB_WEBHOOK_SECRET: 'github-secret',
   SENTRY_WEBHOOK_SECRET: 'sentry-secret',
   GRAFANA_WEBHOOK_SECRET: 'grafana-secret',
   TQ_WEBHOOK_SECRET: 'tq-secret',
+  MAILPIT_WEBHOOK_USERNAME: mailpitWebhookUsername,
+  MAILPIT_WEBHOOK_PASSWORD: mailpitWebhookPassword,
   SLACK_BOT_TOKEN: 'xoxb-example-token',
   TQ_API_URL: 'https://tasks.example.test',
   OCTO_STS_URL: 'https://octo.example.test',
   OCTO_STS_SCOPE: 'example-org',
   OCTO_STS_IDENTITY: 'webhook-hub',
+  OCTO_STS_INFRA_IDENTITY: 'webhook-hub-infra',
 }
 
 const expectedConfig = (
@@ -40,6 +46,14 @@ const expectedConfig = (
     identity: 'webhook-hub',
     saTokenPath: '/var/run/secrets/tokens/octo-sts-token',
   },
+  infraOctoSts: {
+    url: 'https://octo.example.test',
+    scope: 'fohte/infra',
+    identity: 'webhook-hub-infra',
+    saTokenPath: '/var/run/secrets/tokens/octo-sts-token',
+  },
+  mailpitWebhookUsername,
+  mailpitWebhookPassword,
 })
 
 describe('loadConfig', () => {

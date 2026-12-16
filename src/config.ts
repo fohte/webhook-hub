@@ -29,6 +29,9 @@ export interface Config {
   port: number
   ciAlertRules: CiAlertRule[]
   octoSts: OctoStsConfig
+  infraOctoSts: OctoStsConfig
+  mailpitWebhookUsername: string
+  mailpitWebhookPassword: string
 }
 
 export const loadConfig = (
@@ -39,6 +42,8 @@ export const loadConfig = (
     sentryWebhookSecret: requireString(env, 'SENTRY_WEBHOOK_SECRET'),
     grafanaWebhookSecret: requireString(env, 'GRAFANA_WEBHOOK_SECRET'),
     tqWebhookSecret: requireString(env, 'TQ_WEBHOOK_SECRET'),
+    mailpitWebhookUsername: requireString(env, 'MAILPIT_WEBHOOK_USERNAME'),
+    mailpitWebhookPassword: requireString(env, 'MAILPIT_WEBHOOK_PASSWORD'),
     grafanaUrl: optionalString(env, 'GRAFANA_URL', 'https://fohte.grafana.net'),
     grafanaApiToken: optionalString(env, 'GRAFANA_API_TOKEN', ''),
     slackBotToken: requireString(env, 'SLACK_BOT_TOKEN'),
@@ -55,6 +60,7 @@ export const loadConfig = (
     octoStsUrl: requireString(env, 'OCTO_STS_URL'),
     octoStsScope: requireString(env, 'OCTO_STS_SCOPE'),
     octoStsIdentity: requireString(env, 'OCTO_STS_IDENTITY'),
+    infraOctoStsIdentity: requireString(env, 'OCTO_STS_INFRA_IDENTITY'),
     octoStsSaTokenPath: optionalString(
       env,
       'OCTO_STS_SA_TOKEN_PATH',
@@ -80,4 +86,12 @@ export const loadConfig = (
       identity: f.octoStsIdentity,
       saTokenPath: f.octoStsSaTokenPath,
     },
+    infraOctoSts: {
+      url: f.octoStsUrl,
+      scope: 'fohte/infra',
+      identity: f.infraOctoStsIdentity,
+      saTokenPath: f.octoStsSaTokenPath,
+    },
+    mailpitWebhookUsername: f.mailpitWebhookUsername,
+    mailpitWebhookPassword: f.mailpitWebhookPassword,
   }))

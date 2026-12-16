@@ -1,6 +1,6 @@
 import type { ResultAsync } from 'neverthrow'
 
-import type { SlackApiError, SlackNotifier } from '#slack'
+import type { SlackNotifier } from '#slack'
 
 export type DispatchOutcome = 'notified' | 'filtered' | 'ignored'
 
@@ -29,7 +29,7 @@ export interface WebhookSource {
     context: SourceContext,
     payload: unknown,
     notifier: SlackNotifier,
-  ): ResultAsync<DispatchOutcome, SlackApiError>
+  ): ResultAsync<DispatchOutcome, Error>
 }
 
 /** Paths across sources must be unique; this is a precondition, not validated here. */
@@ -39,7 +39,7 @@ export type WebhookSourceRunResult =
   | { status: 'unrecognized' }
   | { status: 'unauthorized' }
   | { status: 'dispatched'; context: SourceContext; outcome: DispatchOutcome }
-  | { status: 'error'; context: SourceContext; error: SlackApiError }
+  | { status: 'error'; context: SourceContext; error: Error }
 
 export const runWebhookSource = async (
   source: WebhookSource,
