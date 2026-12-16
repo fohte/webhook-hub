@@ -1,6 +1,7 @@
 import { okAsync, type ResultAsync } from 'neverthrow'
 
 import type { GitHubWorkflowDispatcher } from '#github-workflow-dispatcher'
+import { INFRA_REPOSITORY } from '#sources/mailpit/target'
 import type { DispatchOutcome } from '#webhook-source'
 
 export const MASTODON_URGENT_UPDATE_SUBJECT =
@@ -22,6 +23,11 @@ export const dispatchMailpitMessage = (
   }
 
   return dispatcher
-    .dispatch('fohte', 'infra', MASTODON_URGENT_UPDATE_WORKFLOW, 'master')
+    .dispatch(
+      INFRA_REPOSITORY.owner,
+      INFRA_REPOSITORY.name,
+      MASTODON_URGENT_UPDATE_WORKFLOW,
+      'master',
+    )
     .map((): DispatchOutcome => 'notified')
 }

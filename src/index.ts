@@ -50,36 +50,43 @@ const main = (): void => {
     logger.warn({}, 'grafana_panel_images_disabled')
   }
   const octoStsTokenCache = createOctoStsTokenCache(config.octoSts)
-  const infraOctoStsTokenCache = createOctoStsTokenCache(config.infraOctoSts)
   const githubClient = createGitHubClient(octoStsTokenCache)
-  const githubWorkflowDispatcher = createGitHubWorkflowDispatcher(
-    infraOctoStsTokenCache,
-  )
   const tqClient = createTqClient(config.tqApiUrl)
-  const app = createApp({
-    sources: [
-      createGithubSource(
-        config.githubWebhookSecret,
-        config.slackActivityChannel,
-        githubClient,
-        tqClient,
-        config.tqWebUrl,
-        config.ciAlertRules,
-      ),
-      createSentrySource(config.sentryWebhookSecret, tqClient, config.tqWebUrl),
-      createGrafanaSource(
-        config.grafanaWebhookSecret,
-        tqClient,
-        config.tqWebUrl,
-        panelImageRenderer,
-      ),
-      createTqStatusSource(config.tqWebhookSecret, config.tqWebUrl),
+  const sources = [
+    createGithubSource(
+      config.githubWebhookSecret,
+      config.slackActivityChannel,
+      githubClient,
+      tqClient,
+      config.tqWebUrl,
+      config.ciAlertRules,
+    ),
+    createSentrySource(config.sentryWebhookSecret, tqClient, config.tqWebUrl),
+    createGrafanaSource(
+      config.grafanaWebhookSecret,
+      tqClient,
+      config.tqWebUrl,
+      panelImageRenderer,
+    ),
+    createTqStatusSource(config.tqWebhookSecret, config.tqWebUrl),
+  ]
+  if (config.mailpit !== undefined) {
+    const infraOctoStsTokenCache = createOctoStsTokenCache(
+      config.mailpit.octoSts,
+    )
+    const githubWorkflowDispatcher = createGitHubWorkflowDispatcher(
+      infraOctoStsTokenCache,
+    )
+    sources.push(
       createMailpitSource(
         githubWorkflowDispatcher,
-        config.mailpitWebhookUsername,
-        config.mailpitWebhookPassword,
+        config.mailpit.webhookUsername,
+        config.mailpit.webhookPassword,
       ),
-    ],
+    )
+  }
+  const app = createApp({
+    sources,
     notifier,
   })
   const server = serve({ fetch: app.fetch, port: config.port }, (info) => {

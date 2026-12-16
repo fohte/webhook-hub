@@ -2,14 +2,15 @@
 
 ## Overview
 
-webhook-hub is a single Hono HTTP service that receives webhooks from multiple sources (GitHub, Sentry, Grafana, tq), applies a small set of filters, and posts matching events to Slack.
+webhook-hub is a single Hono HTTP service that receives webhooks from multiple sources (GitHub, Sentry, Grafana, tq, and Mailpit), applies a small set of filters, and posts matching events to Slack or dispatches a GitHub Actions workflow.
 
 ```mermaid
 sequenceDiagram
-  participant SRC as Webhook source (GitHub / Sentry / Grafana / tq)
+  participant SRC as Webhook source (GitHub / Sentry / Grafana / tq / Mailpit)
   participant POD as webhook-hub
   participant TQ as tq API
   participant SLACK as Slack
+  participant GITHUB as GitHub Actions API
 
   SRC->>POD: POST /<source> (webhook payload + signature header)
   POD->>POD: verify signature, parse JSON
@@ -37,6 +38,13 @@ sequenceDiagram
   else no matching notification
     POD->>POD: ignore event
   end
+  SRC->>POD: POST /mailpit (message summary + Basic auth)
+  POD->>POD: verify Basic auth and match Subject
+  alt urgent Mastodon update subject
+    POD->>GITHUB: dispatch mastodon-urgent-patch-update.yml on master
+  else other email
+    POD->>POD: ignore message
+  end
   alt Sentry
     POD->>POD: log and report dispatch result
   else GitHub, Grafana, tq
@@ -48,8 +56,8 @@ sequenceDiagram
 
 Each registered `WebhookSource` (`src/webhook-source.ts`) is mounted at its own path and runs the same pipeline (`src/server.ts`):
 
-1. `extractContext()` pulls source-specific delivery context from the request. Missing required headers return `400`; Grafana and tq generate random request IDs instead of reading a delivery ID header.
-2. `verify()` checks the request's signature against the source's shared secret. Failure returns `401`.
+1. `extractContext()` pulls source-specific delivery context from the request. Missing required headers return `400`; Grafana, tq, and Mailpit generate random request IDs instead of reading a delivery ID header.
+2. `verify()` checks the request's signature or Basic auth credentials. Failure returns `401`.
 3. The raw body is parsed as JSON. Parse failure returns `400`.
 4. Sentry returns `200` with `{ ok: true }` and schedules `dispatch()` to run after the response. Other sources run `dispatch()` before responding.
 5. If dispatch returns a notification, the Slack client posts it; otherwise processing is recorded as `filtered` or `ignored`.
@@ -72,6 +80,10 @@ Firing notifications show the alert name, summary, available Panel link, and any
 ### tq (`POST /tq`)
 
 Header: `X-Tq-Signature-256` in `sha256=<hex>` form. The signature is an HMAC-SHA256 of the raw body against `TQ_WEBHOOK_SECRET`, compared with `timingSafeEqual` (`src/sources/tq-status/verify.ts`). `task.status_changed` updates the matching CI, Sentry, or Grafana notification by its tq task ID. The lookup searches the most recent 1,000 Slack channel messages; events without a matching alert notification in that history are ignored.
+
+### Mailpit (`POST /mailpit`)
+
+Mailpit sends the received message's `MessageSummary` as JSON. The request uses HTTP Basic auth configured by `MAILPIT_WEBHOOK_USERNAME` and `MAILPIT_WEBHOOK_PASSWORD`; credentials are compared with `timingSafeEqual` (`src/sources/mailpit/verify.ts`). Only a top-level `Subject` exactly equal to `緊急のMastodonアップデートがあります` dispatches `mastodon-urgent-patch-update.yml` in `fohte/infra` on `master`. Other subjects and malformed payloads are ignored. The source is enabled only when its Basic auth credentials and `OCTO_STS_INFRA_IDENTITY` are all configured. Its dedicated Octo STS identity is scoped to `fohte/infra` and needs Actions write permission.
 
 ## Notification rules
 
