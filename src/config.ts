@@ -15,7 +15,7 @@ import {
 } from '#sources/github/ci-alert-rules'
 import { INFRA_SCOPE } from '#sources/mailpit/target'
 
-export interface MailpitConfig {
+interface MailpitConfig {
   webhookUsername: string
   webhookPassword: string
   octoSts: OctoStsConfig
