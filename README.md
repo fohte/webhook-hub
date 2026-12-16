@@ -14,7 +14,7 @@ Only the following events are forwarded to Slack; everything else is acknowledge
 - **Sentry issue alerts** — Sentry `event_alert` webhooks where `action=triggered`. `issue` webhooks with `action=resolved` or `action=unresolved` fold or restore every matching notification among up to the 1,000 most recent Slack messages.
 - **Grafana alerts** — each firing or resolved alert is posted separately. Redeliveries with the same fingerprint and `startsAt` update the existing Slack message without creating another tq task; a later incident with the same fingerprint gets its own message and task.
 - **tq task status changes** — `task.status_changed` webhooks update the lower Slack attachment to `todo`, `completed`, `not planned`, or `duplicate of #N <title>` while preserving the source alert above it. The lookup searches the most recent 1,000 Slack channel messages.
-- **Mastodon urgent updates** — authenticated Mailpit messages with the exact Japanese urgent update subject dispatch `mastodon-urgent-patch-update.yml` in `fohte/infra` on `master`.
+- **Mastodon urgent updates** — authenticated Mailpit messages with the Japanese or English urgent update subject dispatch `mastodon-urgent-patch-update.yml` in `fohte/infra` on `master`.
 
 CI, Sentry, and Grafana alert notifications include a `todo` status and a [tq task](https://github.com/fohte/tq) link in a separate attachment when task creation succeeds. Task creation is best-effort: if the tq API is unavailable, the source alert still posts without a tq attachment.
 

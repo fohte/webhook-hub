@@ -83,7 +83,7 @@ Header: `X-Tq-Signature-256` in `sha256=<hex>` form. The signature is an HMAC-SH
 
 ### Mailpit (`POST /mailpit`)
 
-Mailpit sends the received message's `MessageSummary` as JSON. The request uses HTTP Basic auth configured by `MAILPIT_WEBHOOK_USERNAME` and `MAILPIT_WEBHOOK_PASSWORD`; credentials are compared with `timingSafeEqual` (`src/sources/mailpit/verify.ts`). Only a top-level `Subject` exactly equal to `緊急のMastodonアップデートがあります` dispatches `mastodon-urgent-patch-update.yml` in `fohte/infra` on `master`. Other subjects and malformed payloads are ignored. The source is enabled only when its Basic auth credentials and `OCTO_STS_INFRA_IDENTITY` are all configured. Its dedicated Octo STS identity is scoped to `fohte/infra` and needs Actions write permission.
+Mailpit sends the received message's `MessageSummary` as JSON. The request uses HTTP Basic auth configured by `MAILPIT_WEBHOOK_USERNAME` and `MAILPIT_WEBHOOK_PASSWORD`; credentials are compared with `timingSafeEqual` (`src/sources/mailpit/verify.ts`). A top-level `Subject` matching either `緊急のMastodonアップデートがあります［<instance>］` or `Critical Mastodon updates are available for <instance>!` dispatches `mastodon-urgent-patch-update.yml` in `fohte/infra` on `master`; each form requires a non-empty instance name. Other subjects and malformed payloads are ignored. The source is enabled only when its Basic auth credentials and `OCTO_STS_INFRA_IDENTITY` are all configured. Its dedicated Octo STS identity is scoped to `fohte/infra` and needs Actions write permission.
 
 ## Notification rules
 

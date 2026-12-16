@@ -4,9 +4,12 @@ import type { GitHubWorkflowDispatcher } from '#github-workflow-dispatcher'
 import { INFRA_REPOSITORY } from '#sources/mailpit/target'
 import type { DispatchOutcome } from '#webhook-source'
 
-export const MASTODON_URGENT_UPDATE_SUBJECT =
-  '緊急のMastodonアップデートがあります'
 const MASTODON_URGENT_UPDATE_WORKFLOW = 'mastodon-urgent-patch-update.yml'
+
+const isUrgentMastodonUpdateSubject = (value: unknown): boolean =>
+  typeof value === 'string' &&
+  (/^緊急のMastodonアップデートがあります［.+］$/.test(value) ||
+    /^Critical Mastodon updates are available for .+!$/.test(value))
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -17,7 +20,7 @@ export const dispatchMailpitMessage = (
 ): ResultAsync<DispatchOutcome, Error> => {
   if (
     !isRecord(payload) ||
-    payload['Subject'] !== MASTODON_URGENT_UPDATE_SUBJECT
+    !isUrgentMastodonUpdateSubject(payload['Subject'])
   ) {
     return okAsync('ignored')
   }
