@@ -33,7 +33,7 @@ const createNotifier = () => {
     postMessage,
     updateMessage: vi.fn(),
     findMessageByMetadata: vi.fn(),
-    findMessagesByMetadata: vi.fn(),
+    findMessagesByMetadata: vi.fn(() => okAsync([])),
     uploadImage: vi.fn(),
   }
   return {
@@ -187,6 +187,7 @@ const githubWorkflowRunFailureContent = {
     event_type: 'alert_task',
     event_payload: {
       task_id: '00000000-0000-4000-8000-000000000001',
+      task_number: 42,
       tq_task_status: 'todo',
       tq_task_status_reason: 'none',
       github_repo: 'fohte/example',

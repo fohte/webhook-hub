@@ -1,12 +1,12 @@
-import { okAsync, type ResultAsync } from 'neverthrow'
+import { errAsync, okAsync, type ResultAsync } from 'neverthrow'
 
 import { formatTqTaskStatus, updateTqTaskStatus } from '#plugins/tq/alert-task'
 import { TaskStatusChangedWebhookEvent } from '#plugins/tq/generated/tq-contract'
-import type { SlackApiError, SlackNotifier } from '#slack'
+import { SlackApiError, type SlackNotifier } from '#slack'
 import type { DispatchOutcome } from '#webhook-source'
 
-const findAlertMessage = (notifier: SlackNotifier, taskId: string) =>
-  notifier.findMessageByMetadata(
+const findAlertMessages = (notifier: SlackNotifier, taskId: string) =>
+  notifier.findMessagesByMetadata(
     ['alert_task', 'grafana_alert'],
     (payload) => payload['task_id'] === taskId,
   )
@@ -20,11 +20,7 @@ export const dispatchTqTaskStatusChanged = (
   if (!parsed.success) return okAsync<DispatchOutcome>('ignored')
 
   const { task, occurredAt } = parsed.data
-  return findAlertMessage(notifier, task.id).andThen((message) => {
-    if (message === null || message.content === undefined) {
-      return okAsync<DispatchOutcome>('ignored')
-    }
-
+  return findAlertMessages(notifier, task.id).andThen((messages) => {
     const statusInfo = {
       task: { id: task.id, number: task.number },
       status: task.status,
@@ -35,12 +31,43 @@ export const dispatchTqTaskStatusChanged = (
         : { duplicateOfTask: task.duplicateOfTask }),
     }
     const status = formatTqTaskStatus(statusInfo, tqWebUrl)
+    const updateFailures: SlackApiError[] = []
+    let updatedAny = false
 
-    return notifier
-      .updateMessage(
-        message.ref,
-        updateTqTaskStatus(message.content, status, statusInfo),
-      )
-      .map((): DispatchOutcome => 'notified')
+    const updates = messages.reduce<ResultAsync<void, SlackApiError>>(
+      (pending, message) => {
+        const content = message.content
+        if (content === undefined) return pending
+
+        return pending.andThen(() =>
+          notifier
+            .updateMessage(
+              message.ref,
+              updateTqTaskStatus(content, status, statusInfo),
+            )
+            .map(() => {
+              updatedAny = true
+            })
+            .orElse((error) => {
+              updateFailures.push(error)
+              return okAsync(undefined)
+            }),
+        )
+      },
+      okAsync(undefined),
+    )
+
+    return updates.andThen(() => {
+      if (updateFailures.length > 0) {
+        const message = `failed to update ${String(updateFailures.length)} tq task alerts`
+        return errAsync(
+          new SlackApiError(
+            message,
+            new AggregateError(updateFailures, message),
+          ),
+        )
+      }
+      return okAsync<DispatchOutcome>(updatedAny ? 'notified' : 'ignored')
+    })
   })
 }
