@@ -14,6 +14,7 @@ import { logger } from '#logger'
 import { setSourceAlertResolved } from '#plugins/tq/alert-source-appearance'
 import { addTqTaskStatus } from '#plugins/tq/alert-task'
 import {
+  alertTaskRefPayload,
   findOrCreateAlertTask,
   withAlertLock,
 } from '#plugins/tq/alert-task-reuse'
@@ -73,7 +74,7 @@ const createWorkflowRunAlertMetadata = (
 ): SlackMessageMetadata => ({
   event_type: 'alert_task',
   event_payload: {
-    ...(task === null ? {} : { task_id: task.id, task_number: task.number }),
+    ...alertTaskRefPayload(task),
     github_repo: input.repo,
     github_workflow_id: input.workflowId,
     github_branch: input.branch,
