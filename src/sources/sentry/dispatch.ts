@@ -8,6 +8,7 @@ import {
   TQ_ORIGINAL_CONTENT_KEY,
 } from '#plugins/tq/alert-task'
 import {
+  alertTaskRefPayload,
   findOrCreateAlertTask,
   withAlertLock,
 } from '#plugins/tq/alert-task-reuse'
@@ -157,6 +158,7 @@ export const dispatch = (
             findOrCreateAlertTask(ctx.notifier, ctx.tqClient, {
               eventType: 'alert_task',
               isSameAlert: (payload) => payload['sentry_issue_id'] === issueId,
+              skipTasksSeenCompleted: true,
               lookupFailureLog: 'sentry_alert_task_lookup_failed',
               request: note.task,
               extras,
@@ -165,9 +167,7 @@ export const dispatch = (
                 event_type: 'alert_task',
                 event_payload: {
                   sentry_issue_id: issueId,
-                  ...(task === null
-                    ? {}
-                    : { task_id: task.id, task_number: task.number }),
+                  ...alertTaskRefPayload(task),
                 },
               }),
             ),

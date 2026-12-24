@@ -114,9 +114,18 @@ export const readAlertTaskRef = (message: {
   return Number.isSafeInteger(number) && number > 0 ? { id, number } : null
 }
 
+/** The metadata fields `readAlertTaskRef` reads. */
+export const alertTaskRefPayload = (
+  task: TqTaskRef | null,
+): Record<string, unknown> =>
+  task === null ? {} : { task_id: task.id, task_number: task.number }
+
 interface AlertTaskQuery {
   eventType: string
   isSameAlert: (payload: Record<string, unknown>) => boolean
+  // A notification posted while its task was being completed keeps a stale
+  // `todo`, and reusing it would post another one.
+  skipTasksSeenCompleted?: boolean
   history?: SlackHistorySearchOptions
   lookupFailureLog: string
   request: CreateTaskRequest
@@ -133,14 +142,21 @@ export const findOrCreateAlertTask = (
   query: AlertTaskQuery,
 ): ResultAsync<TqTaskRef | null, never> =>
   notifier
-    .findMessagesByMetadata(
-      query.eventType,
-      (payload) =>
-        query.isSameAlert(payload) && payload['tq_task_status'] !== 'completed',
-      query.history,
-    )
+    .findMessagesByMetadata(query.eventType, query.isSameAlert, query.history)
     .map((messages) => {
+      const isCompleted = (message: (typeof messages)[number]) =>
+        message.eventPayload['tq_task_status'] === 'completed'
+      const completedIds = new Set(
+        query.skipTasksSeenCompleted === true
+          ? messages.filter(isCompleted).map((m) => m.eventPayload['task_id'])
+          : [],
+      )
       for (const message of messages) {
+        if (
+          isCompleted(message) ||
+          completedIds.has(message.eventPayload['task_id'])
+        )
+          continue
         const task = readAlertTaskRef(message)
         if (task !== null) return task
       }

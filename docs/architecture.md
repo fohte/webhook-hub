@@ -181,7 +181,7 @@ Other Sentry resources and unsupported actions short-circuit to `ignored`. Trigg
 
 ### Alert task reuse
 
-A repeated alert posts a new Slack message linked to the task of an earlier message for the same alert, unless that message's metadata says the task is complete.
+A repeated alert posts a new Slack message linked to the task of an earlier message for the same alert, unless that message's metadata says the task is complete. For Grafana and Sentry, a task that any searched message of the same alert marks complete is not reused.
 
 | Source  | Same alert                                                                                                                                                                                              | Slack channel messages searched |
 | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |

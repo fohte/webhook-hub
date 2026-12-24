@@ -450,19 +450,24 @@ describe('dispatch', () => {
   })
 
   it.each([
-    { state: 'open', status: 'todo', taskCalls: [] },
+    { state: 'open', statuses: ['todo'], taskCalls: [] },
     {
       state: 'completed',
-      status: 'completed',
+      statuses: ['completed'],
+      taskCalls: [[expectedTaskRequest]],
+    },
+    {
+      state: 'completed despite a newer todo notification',
+      statuses: ['todo', 'completed'],
       taskCalls: [[expectedTaskRequest]],
     },
   ])(
     'handles a repeated alert whose earlier task is $state',
-    async ({ status, taskCalls }) => {
+    async ({ statuses, taskCalls }) => {
       const notifier = createNotifier()
       const tqClient = createTqClient()
       // The task number is readable only from the message text.
-      const earlier = {
+      const earlier = statuses.map((status) => ({
         ref: SENTRY_MESSAGE_REF,
         eventPayload: {
           sentry_issue_id: SENTRY_ISSUE_ID,
@@ -473,10 +478,10 @@ describe('dispatch', () => {
           text: ISSUE_TITLE,
           additionalAttachments: [{ text: expectedTqAttachment.text }],
         },
-      }
+      }))
       notifier.findMessagesByMetadata.mockImplementation(
         (_eventType, matcher) =>
-          okAsync(matcher(earlier.eventPayload) ? [earlier] : []),
+          okAsync(earlier.filter((message) => matcher(message.eventPayload))),
       )
 
       const outcome = await dispatchOutcome(createContext(notifier, tqClient), {

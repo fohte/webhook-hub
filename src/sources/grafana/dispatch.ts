@@ -11,6 +11,7 @@ import { logger } from '#logger'
 import { setSourceAlertResolved } from '#plugins/tq/alert-source-appearance'
 import { addTqTaskStatus, readTqTaskStatusState } from '#plugins/tq/alert-task'
 import {
+  alertTaskRefPayload,
   findOrCreateAlertTask,
   readAlertTaskRef,
   withAlertLock,
@@ -87,7 +88,7 @@ const buildMetadata = (
     starts_at: alert.startsAt,
     grafana_alert_key: buildGrafanaAlertKey(alert.labels),
     grafana_status: alert.status,
-    ...(task === null ? {} : { task_id: task.id, task_number: task.number }),
+    ...alertTaskRefPayload(task),
   },
 })
 
@@ -204,6 +205,7 @@ const dispatchAlert = (
   alert: GrafanaAlert,
 ): ResultAsync<DispatchOutcome, SlackApiError> => {
   const note = buildGrafanaAlertNotification(alert)
+  const alertKey = buildGrafanaAlertKey(alert.labels)
 
   return ctx.notifier
     .findMessageByMetadata(
@@ -218,11 +220,12 @@ const dispatchAlert = (
         existing === null
           ? findOrCreateAlertTask(ctx.notifier, ctx.tqClient, {
               eventType: 'grafana_alert',
-              // The fingerprint also matches notifications without an alert key.
+              // The fingerprint matches notifications without an alert key;
+              // removable once none is left in the searched history.
               isSameAlert: (payload) =>
-                payload['grafana_alert_key'] ===
-                  buildGrafanaAlertKey(alert.labels) ||
+                payload['grafana_alert_key'] === alertKey ||
                 payload['fingerprint'] === alert.fingerprint,
+              skipTasksSeenCompleted: true,
               lookupFailureLog: 'grafana_alert_task_lookup_failed',
               request: note.task,
               extras: {

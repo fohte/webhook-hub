@@ -331,9 +331,9 @@ const createNotifierWithHistory = () => {
 
 const seedEarlierIncident = (
   notifier: ReturnType<typeof createNotifier>,
-  extraPayload: Record<string, unknown> = {},
+  extraPayloads: Record<string, unknown>[] = [{}],
 ) => {
-  const message = {
+  const messages = extraPayloads.map((extraPayload) => ({
     ref: { channel: 'C9', ts: 'existing-ts' },
     eventPayload: {
       fingerprint: 'fp-queue',
@@ -342,16 +342,25 @@ const seedEarlierIncident = (
       task_number: TQ_TASK_REF.number,
       ...extraPayload,
     },
-  }
+  }))
   notifier.findMessagesByMetadata.mockImplementation((_eventType, matcher) =>
-    okAsync(matcher(message.eventPayload) ? [message] : []),
+    okAsync(messages.filter((message) => matcher(message.eventPayload))),
   )
 }
 
-const postedTaskNumbers = (notifier: ReturnType<typeof createNotifier>) =>
-  notifier.postMessage.mock.calls.map(
-    ([content]) => content.metadata?.event_payload['task_number'],
-  )
+const expectedPodAlertContent = (
+  labels: Record<string, string>,
+  fingerprint: string,
+  task: typeof TQ_TASK_REF,
+) =>
+  expectedTodoGrafanaContent({
+    alertName: 'Grafana alert',
+    summary: 'Queue is growing',
+    labels,
+    fingerprint,
+    startsAt: INCIDENT_START,
+    task,
+  })
 
 describe('dispatch', () => {
   it('creates one tq task and posts one notification for a new fingerprint', async () => {
@@ -977,16 +986,46 @@ describe('dispatch', () => {
     })
   })
 
-  it('creates a new task when the task of the earlier incident is completed', async () => {
-    const notifier = createNotifier()
-    seedEarlierIncident(notifier, { tq_task_status: 'completed' })
-    const tqClient = createTqClient(okAsync(SECOND_TASK_REF))
-    await dispatchOutcome(createContext(notifier, tqClient), {
-      alerts: [{ ...ALERT, startsAt: '2026-01-02T00:00:00Z' }],
-    })
+  it.each([
+    {
+      earlier: 'is completed',
+      payloads: [{ tq_task_status: 'completed' }],
+    },
+    {
+      earlier: 'is completed despite a newer todo notification',
+      payloads: [{ tq_task_status: 'todo' }, { tq_task_status: 'completed' }],
+    },
+  ])(
+    'creates a new task when the task of the earlier incident $earlier',
+    async ({ payloads }) => {
+      const notifier = createNotifier()
+      seedEarlierIncident(notifier, payloads)
+      const tqClient = createTqClient(okAsync(SECOND_TASK_REF))
+      const startsAt = '2026-01-02T00:00:00Z'
+      const outcome = await dispatchOutcome(createContext(notifier, tqClient), {
+        alerts: [{ ...ALERT, startsAt }],
+      })
 
-    expect(postedTaskNumbers(notifier)).toEqual([SECOND_TASK_REF.number])
-  })
+      expect(
+        observeDispatch(outcome, {
+          postCalls: notifier.postMessage.mock.calls,
+        }),
+      ).toEqual({
+        outcome: 'notified',
+        postCalls: [
+          [
+            expectedTodoGrafanaContent({
+              alertName: 'Queue depth',
+              fingerprint: 'fp-queue',
+              startsAt,
+              summary: 'Queue is growing',
+              task: SECOND_TASK_REF,
+            }),
+          ],
+        ],
+      })
+    },
+  )
 
   it('reuses the open task for a resolved alert without a matching notification', async () => {
     const notifier = createNotifier()
@@ -1037,72 +1076,90 @@ describe('dispatch', () => {
       change: 'a replaced Deployment pod',
       first: { pod: 'web-7d9f8b6c5d-x2x4z' },
       second: { pod: 'web-5c6b7f8d9-qwk7m' },
-      taskNumbers: [9, 9],
+      secondTask: TQ_TASK_REF,
     },
     {
       change: 'another DaemonSet pod',
       first: { pod: 'agent-b7k2m' },
       second: { pod: 'agent-x9z4q' },
-      taskNumbers: [9, 9],
+      secondTask: TQ_TASK_REF,
     },
     {
       change: 'a later CronJob pod',
       first: { pod: 'report-29012345-hj6tp' },
       second: { pod: 'report-29013785-n8w2c' },
-      taskNumbers: [9, 9],
+      secondTask: TQ_TASK_REF,
     },
     {
       change: 'another StatefulSet ordinal',
       first: { pod: 'db-0' },
       second: { pod: 'db-1' },
-      taskNumbers: [9, 10],
+      secondTask: SECOND_TASK_REF,
     },
     {
       change: 'another workload',
       first: { pod: 'web-7d9f8b6c5d-x2x4z' },
       second: { pod: 'worker-7d9f8b6c5d-x2x4z' },
-      taskNumbers: [9, 10],
+      secondTask: SECOND_TASK_REF,
     },
     {
       change: 'another namespace',
       first: { namespace: 'alpha', pod: 'web-7d9f8b6c5d-x2x4z' },
       second: { namespace: 'beta', pod: 'web-7d9f8b6c5d-x2x4z' },
-      taskNumbers: [9, 10],
+      secondTask: SECOND_TASK_REF,
     },
     {
       change: 'another container',
       first: { container: 'app', pod: 'web-7d9f8b6c5d-x2x4z' },
       second: { container: 'proxy', pod: 'web-7d9f8b6c5d-x2x4z' },
-      taskNumbers: [9, 10],
+      secondTask: SECOND_TASK_REF,
     },
   ])(
-    'assigns tasks $taskNumbers to alerts from $change',
-    async ({ first, second, taskNumbers }) => {
+    'assigns task $secondTask.number to an alert from $change',
+    async ({ first, second, secondTask }) => {
       const notifier = createNotifierWithHistory()
       const ctx = createContext(notifier, createTwoTaskTqClient())
-      await dispatchOutcome(ctx, {
+      const firstOutcome = await dispatchOutcome(ctx, {
         alerts: [{ ...ALERT, labels: first, fingerprint: 'fp-first' }],
       })
-      await dispatchOutcome(ctx, {
+      const secondOutcome = await dispatchOutcome(ctx, {
         alerts: [{ ...ALERT, labels: second, fingerprint: 'fp-second' }],
       })
 
-      expect(postedTaskNumbers(notifier)).toEqual(taskNumbers)
+      expect(
+        observeDispatch([firstOutcome, secondOutcome], {
+          postCalls: notifier.postMessage.mock.calls,
+        }),
+      ).toEqual({
+        outcome: ['notified', 'notified'],
+        postCalls: [
+          [expectedPodAlertContent(first, 'fp-first', TQ_TASK_REF)],
+          [expectedPodAlertContent(second, 'fp-second', secondTask)],
+        ],
+      })
     },
   )
 
   it('creates one task for simultaneous alerts from two pods', async () => {
     const notifier = createNotifierWithHistory()
     const ctx = createContext(notifier, createTwoTaskTqClient())
-    await Promise.all(
-      ['web-7d9f8b6c5d-x2x4z', 'web-7d9f8b6c5d-qwk7m'].map((pod) =>
+    const pods = ['web-7d9f8b6c5d-x2x4z', 'web-7d9f8b6c5d-qwk7m']
+    const outcomes = await Promise.all(
+      pods.map((pod) =>
         dispatchOutcome(ctx, {
           alerts: [{ ...ALERT, labels: { pod }, fingerprint: pod }],
         }),
       ),
     )
 
-    expect(postedTaskNumbers(notifier)).toEqual([9, 9])
+    expect(
+      observeDispatch(outcomes, { postCalls: notifier.postMessage.mock.calls }),
+    ).toEqual({
+      outcome: ['notified', 'notified'],
+      postCalls: pods.map((pod) => [
+        expectedPodAlertContent({ pod }, pod, TQ_TASK_REF),
+      ]),
+    })
   })
 
   it('serializes simultaneous deliveries for the same incident', async () => {
