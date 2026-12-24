@@ -18,6 +18,8 @@ Only the following events are forwarded to Slack; everything else is acknowledge
 
 CI, Sentry, and Grafana alert notifications include a `todo` status and a [tq task](https://github.com/fohte/tq) link in a separate attachment when task creation succeeds. Task creation is best-effort: if the tq API is unavailable, the source alert still posts without a tq attachment.
 
+A task whose alerts have all recovered and have not fired again for seven days is completed and commented on automatically; see [Closing recovered alert tasks](docs/architecture.md#closing-recovered-alert-tasks).
+
 ## Endpoints
 
 | Method | Path       | Description                                                                                                                                                             |
@@ -45,7 +47,7 @@ CI, Sentry, and Grafana alert notifications include a `todo` status and a [tq ta
 | `SLACK_BOT_TOKEN`          | Yes         | —                                        | Slack bot token. Required scopes are listed in the Setup section.                                             |
 | `SLACK_CHANNEL`            | No          | `#infra_alert`                           | Slack channel ID or name to post to.                                                                          |
 | `SLACK_ACTIVITY_CHANNEL`   | No          | `#activity`                              | Slack channel ID or name reserved for upcoming GitHub activity notifications; not sent to by any handler yet. |
-| `TQ_API_URL`               | Yes         | —                                        | tq API base URL used to create tasks for CI, Sentry, and Grafana alerts.                                      |
+| `TQ_API_URL`               | Yes         | —                                        | tq API base URL used to create, complete, and comment on alert tasks.                                         |
 | `TQ_WEB_URL`               | No          | `https://tq.fohte.net`                   | tq web app base URL used to link created tasks in Slack.                                                      |
 | `PORT`                     | No          | `8080`                                   | HTTP listen port.                                                                                             |
 | `OCTO_STS_URL`             | Yes         | —                                        | octo-sts endpoint used to exchange an OIDC token for a short-lived GitHub App token.                          |
@@ -86,7 +88,7 @@ To run the service against real deliveries, these things need to be wired up.
 
    Expose the container behind HTTPS at a URL the webhook sources can reach.
 
-   Set `TQ_API_URL` to a tq API endpoint reachable from the container. webhook-hub sends `POST <TQ_API_URL>/api/tasks` without an authentication header. Set `TQ_WEB_URL` when the task links should use a different web app host.
+   Set `TQ_API_URL` to a tq API endpoint reachable from the container. webhook-hub sends `POST` requests to `<TQ_API_URL>/api/tasks`, `/api/tasks/<id>/complete`, and `/api/tasks/<id>/comments` without an authentication header. Set `TQ_WEB_URL` when the task links should use a different web app host.
 
 2. **Register the webhook on each source repository** (Settings → Webhooks):
    - Payload URL: `https://<your-host>/github`
