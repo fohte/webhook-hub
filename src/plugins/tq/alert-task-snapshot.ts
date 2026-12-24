@@ -11,8 +11,20 @@ import {
 } from '#slack'
 
 export const TQ_ORIGINAL_CONTENT_KEY = 'tq_original_content_v1'
+export const SOURCE_RESOLVED_AT_KEY = 'source_resolved_at'
+export const TQ_REOPENED_AT_KEY = 'tq_task_reopened_at'
+// Marks the notification its task was created for, the oldest one of the task.
+export const TQ_TASK_CREATED_KEY = 'tq_task_created'
 // The metadata limit is unpublished, so this is a conservative local cap.
 const MAX_SLACK_METADATA_BYTES = 4_000
+
+// A folded notification may lack a recovery time, and one too large to fold has
+// no snapshot.
+export const isSourceResolved = (
+  eventPayload: Record<string, unknown>,
+): boolean =>
+  eventPayload[SOURCE_RESOLVED_AT_KEY] !== undefined ||
+  eventPayload[TQ_ORIGINAL_CONTENT_KEY] !== undefined
 
 export interface TqOriginalContent {
   text: string

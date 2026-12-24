@@ -2,16 +2,14 @@ import { errAsync, okAsync, type ResultAsync } from 'neverthrow'
 
 import { logger } from '#logger'
 import { setSourceAlertResolved } from '#plugins/tq/alert-source-appearance'
-import {
-  addTqTaskStatus,
-  createAlertTask,
-  TQ_ORIGINAL_CONTENT_KEY,
-} from '#plugins/tq/alert-task'
+import { addTqTaskStatus, createAlertTask } from '#plugins/tq/alert-task'
 import {
   alertTaskRefPayload,
   findOrCreateAlertTask,
+  sentryAlertLockKey,
   withAlertLock,
 } from '#plugins/tq/alert-task-reuse'
+import { isSourceResolved } from '#plugins/tq/alert-task-snapshot'
 import { type TqClient, type TqTaskRef } from '#plugins/tq/tq-client'
 import {
   SlackApiError,
@@ -26,6 +24,7 @@ import {
 import {
   extractIssueStateChange,
   readSentryIssueId,
+  type SentryIssueStateChange,
 } from '#sources/sentry/handlers/issue-state'
 import type { DispatchOutcome } from '#webhook-source'
 
@@ -50,14 +49,11 @@ const hasAction = (
   'action' in payload &&
   payload.action === action
 
-const dispatchIssueStateChange = (
+const applyIssueStateChange = (
   ctx: DispatchContext,
-  payload: unknown,
-): ResultAsync<DispatchOutcome, SlackApiError> => {
-  const stateChange = extractIssueStateChange(payload)
-  if (stateChange === null) return okAsync('ignored')
-
-  return ctx.notifier
+  stateChange: SentryIssueStateChange,
+): ResultAsync<DispatchOutcome, SlackApiError> =>
+  ctx.notifier
     .findMessagesByMetadata(
       'alert_task',
       (eventPayload) => eventPayload['sentry_issue_id'] === stateChange.issueId,
@@ -75,9 +71,11 @@ const dispatchIssueStateChange = (
           result.andThen((state) => {
             if (existing.content === undefined) return okAsync(state)
 
-            const isFolded =
-              existing.eventPayload[TQ_ORIGINAL_CONTENT_KEY] !== undefined
-            if (isFolded === stateChange.resolved) return okAsync(state)
+            if (
+              isSourceResolved(existing.eventPayload) === stateChange.resolved
+            ) {
+              return okAsync(state)
+            }
 
             const updatedContent = setSourceAlertResolved(
               existing.content,
@@ -119,6 +117,20 @@ const dispatchIssueStateChange = (
             : okAsync(updatedCount === 0 ? 'ignored' : 'notified'),
       )
     })
+
+const dispatchIssueStateChange = (
+  ctx: DispatchContext,
+  payload: unknown,
+): ResultAsync<DispatchOutcome, SlackApiError> => {
+  const stateChange = extractIssueStateChange(payload)
+  if (stateChange === null) return okAsync('ignored')
+
+  return withAlertLock(
+    ctx.notifier,
+    sentryAlertLockKey(stateChange.issueId),
+    'failed to dispatch Sentry issue state change',
+    () => applyIssueStateChange(ctx, stateChange),
+  )
 }
 
 export const dispatch = (
@@ -152,7 +164,7 @@ export const dispatch = (
         )
       : withAlertLock(
           ctx.notifier,
-          ['sentry', issueId],
+          sentryAlertLockKey(issueId),
           'failed to dispatch Sentry alert',
           () =>
             findOrCreateAlertTask(ctx.notifier, ctx.tqClient, {

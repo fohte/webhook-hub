@@ -190,6 +190,7 @@ const githubWorkflowRunFailureContent = {
       task_number: 42,
       tq_task_status: 'todo',
       tq_task_status_reason: 'none',
+      tq_task_created: true,
       github_repo: 'fohte/example',
       github_workflow_id: 101,
       github_branch: 'main',

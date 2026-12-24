@@ -181,6 +181,19 @@ Every matching CI, Sentry, or Grafana alert without a [reusable task](#alert-tas
 
 Other Sentry resources and unsupported actions short-circuit to `ignored`. Triggered issue alerts are forwarded without additional filtering.
 
+### Closing recovered alert tasks
+
+When a notification is folded as resolved, its Slack metadata records the recovery time: the alert's `endsAt` for Grafana (the delivery time when it is not a valid time), and the delivery time for Sentry and CI. A repeated resolution keeps the first time, firing again removes it, and a notification too large to fold records it too.
+
+Every hour, the process groups the most recent 1,000 Slack channel messages by tq task and completes a task with `statusReason: completed` when all of the following are true:
+
+- The notification the task was created for is among the searched messages. Its metadata is marked, unlike that of notifications reusing the task. It is the oldest one, so no notification of the task is out of the search range.
+- Every notification of the task is resolved, and the latest recorded recovery time is at least seven days old. A task without a recorded recovery time stays open.
+- The task is not already marked complete.
+- If the task was reopened, its alert has fired again since.
+
+The check is repeated while holding the [per-alert locks](#alert-task-reuse) of the task's notifications, so an alert firing at that moment keeps the task open, and an alert firing after the completion gets a new task. After completing the task, webhook-hub comments on it in Japanese with the last firing time (`startsAt` for Grafana, the Slack post time otherwise) and the recovery time in JST. A `409` from tq (already completed or blocked) is ignored. Other completion and comment failures are reported to Sentry; a failed comment leaves the task completed. A shutdown stops the timer and waits for a running check.
+
 ### Alert task reuse
 
 A repeated alert posts a new Slack message linked to the task of an earlier message for the same alert, unless that message's metadata says the task is complete. For Grafana and Sentry, a task that any searched message of the same alert marks complete is not reused.

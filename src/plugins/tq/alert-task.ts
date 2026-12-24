@@ -6,6 +6,7 @@ import {
   decodeOriginalContent,
   replacePrimaryContent,
   TQ_ORIGINAL_CONTENT_KEY,
+  TQ_REOPENED_AT_KEY,
   type TqOriginalContent,
   withoutOriginalContentSnapshot,
 } from '#plugins/tq/alert-task-snapshot'
@@ -219,6 +220,10 @@ const updateTaskStatusMetadata = (
   eventPayload['tq_task_status_reason'] = info.statusReason ?? 'none'
   if (info.status === 'completed' && info.occurredAt !== undefined) {
     eventPayload['tq_task_occurred_at'] = info.occurredAt
+  }
+  // Only a status change event carries a time for `todo`, so this is a reopen.
+  if (info.status === 'todo' && info.occurredAt !== undefined) {
+    eventPayload[TQ_REOPENED_AT_KEY] = info.occurredAt
   }
   if (info.duplicateOfTask !== undefined) {
     eventPayload['tq_duplicate_task_id'] = info.duplicateOfTask.id

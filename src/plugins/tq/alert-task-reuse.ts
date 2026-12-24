@@ -2,6 +2,7 @@ import { okAsync, type Result, ResultAsync } from 'neverthrow'
 
 import { logger } from '#logger'
 import { createAlertTask } from '#plugins/tq/alert-task'
+import { TQ_TASK_CREATED_KEY } from '#plugins/tq/alert-task-snapshot'
 import type { CreateTaskRequest } from '#plugins/tq/generated/tq-contract'
 import type { TqClient, TqTaskRef } from '#plugins/tq/tq-client'
 import {
@@ -13,6 +14,61 @@ import {
 } from '#slack'
 
 const alertLocks = new WeakMap<SlackNotifier, Map<string, Promise<void>>>()
+
+export const grafanaAlertLockKey = (alertKey: string) =>
+  ['grafana', alertKey] as const
+
+export const sentryAlertLockKey = (issueId: string) =>
+  ['sentry', issueId] as const
+
+export const githubAlertLockKey = (
+  repo: string,
+  workflowId: number,
+  branch: string,
+) => ['github', repo, workflowId, branch] as const
+
+/** The lock key of the alert a notification's metadata belongs to. */
+export const readAlertLockKey = (
+  payload: Record<string, unknown>,
+): readonly (string | number)[] | null => {
+  const {
+    grafana_alert_key: grafanaKey,
+    sentry_issue_id: issueId,
+    github_repo: repo,
+    github_workflow_id: workflowId,
+    github_branch: branch,
+  } = payload
+  if (typeof grafanaKey === 'string') return grafanaAlertLockKey(grafanaKey)
+  if (typeof issueId === 'string') return sentryAlertLockKey(issueId)
+  return typeof repo === 'string' &&
+    typeof workflowId === 'number' &&
+    typeof branch === 'string'
+    ? githubAlertLockKey(repo, workflowId, branch)
+    : null
+}
+
+// Slack shows a task as open until tq's webhook for its completion is applied.
+const closedTaskIds = new WeakMap<SlackNotifier, Set<string>>()
+
+export const markAlertTaskClosed = (
+  notifier: SlackNotifier,
+  taskId: string,
+): void => {
+  const ids = closedTaskIds.get(notifier) ?? new Set<string>()
+  closedTaskIds.set(notifier, ids.add(taskId))
+}
+
+export const isAlertTaskClosed = (
+  notifier: SlackNotifier,
+  taskId: string,
+): boolean => closedTaskIds.get(notifier)?.has(taskId) ?? false
+
+export const forgetClosedAlertTask = (
+  notifier: SlackNotifier,
+  taskId: string,
+): void => {
+  closedTaskIds.get(notifier)?.delete(taskId)
+}
 
 /** Serializes dispatches of the same alert within one process. */
 export const withAlertLock = <T>(
@@ -114,11 +170,20 @@ export const readAlertTaskRef = (message: {
   return Number.isSafeInteger(number) && number > 0 ? { id, number } : null
 }
 
-/** The metadata fields `readAlertTaskRef` reads. */
+/** `created` is set on a task that no earlier notification has. */
+export type AlertTaskRef = TqTaskRef & { created?: true }
+
+/** The metadata fields that link a notification to its task. */
 export const alertTaskRefPayload = (
-  task: TqTaskRef | null,
+  task: AlertTaskRef | null,
 ): Record<string, unknown> =>
-  task === null ? {} : { task_id: task.id, task_number: task.number }
+  task === null
+    ? {}
+    : {
+        task_id: task.id,
+        task_number: task.number,
+        ...(task.created === true ? { [TQ_TASK_CREATED_KEY]: true } : {}),
+      }
 
 interface AlertTaskQuery {
   eventType: string
@@ -140,7 +205,7 @@ export const findOrCreateAlertTask = (
   notifier: SlackNotifier,
   tqClient: TqClient,
   query: AlertTaskQuery,
-): ResultAsync<TqTaskRef | null, never> =>
+): ResultAsync<AlertTaskRef | null, never> =>
   notifier
     .findMessagesByMetadata(query.eventType, query.isSameAlert, query.history)
     .map((messages) => {
@@ -158,7 +223,9 @@ export const findOrCreateAlertTask = (
         )
           continue
         const task = readAlertTaskRef(message)
-        if (task !== null) return task
+        if (task !== null && !isAlertTaskClosed(notifier, task.id)) {
+          return task
+        }
       }
       return null
     })
@@ -168,6 +235,9 @@ export const findOrCreateAlertTask = (
     })
     .andThen((existingTask) =>
       existingTask === null
-        ? createAlertTask(tqClient, query.request, query.extras)
-        : okAsync(existingTask),
+        ? createAlertTask(tqClient, query.request, query.extras).map(
+            (task): AlertTaskRef | null =>
+              task === null ? null : { ...task, created: true },
+          )
+        : okAsync<AlertTaskRef>(existingTask),
     )

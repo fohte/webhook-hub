@@ -55,10 +55,18 @@ export const normalizeTqOriginalContentSnapshot = (
   }
 }
 
-/** Slack history fake: posted messages become searchable, newest first. */
-export const createSlackHistory = (): Pick<
+/**
+ * Slack history fake: posted messages become searchable, newest first. Only the
+ * latest `searchLimit` messages are searched.
+ */
+export const createSlackHistory = (
+  searchLimit = Infinity,
+): Pick<
   SlackNotifier,
-  'postMessage' | 'findMessageByMetadata' | 'findMessagesByMetadata'
+  | 'postMessage'
+  | 'updateMessage'
+  | 'findMessageByMetadata'
+  | 'findMessagesByMetadata'
 > => {
   const messages: {
     ref: SlackMessageRef
@@ -70,17 +78,22 @@ export const createSlackHistory = (): Pick<
     eventType: string | readonly string[],
     matcher: (payload: Record<string, unknown>) => boolean,
   ) =>
-    messages.filter(
-      (message) =>
-        (typeof eventType === 'string'
-          ? eventType === message.eventType
-          : eventType.includes(message.eventType)) &&
-        matcher(message.eventPayload),
-    )
+    messages
+      .slice(0, searchLimit)
+      .filter(
+        (message) =>
+          (typeof eventType === 'string'
+            ? eventType === message.eventType
+            : eventType.includes(message.eventType)) &&
+          matcher(message.eventPayload),
+      )
 
   return {
     postMessage: (content) => {
-      const ref = { channel: 'C1', ts: String(messages.length + 1) }
+      const ref = {
+        channel: 'C1',
+        ts: `${String(Math.floor(Date.now() / 1000))}.${String(messages.length + 1)}`,
+      }
       messages.unshift({
         ref,
         content,
@@ -88,6 +101,14 @@ export const createSlackHistory = (): Pick<
         eventPayload: content.metadata?.event_payload ?? {},
       })
       return okAsync(ref)
+    },
+    updateMessage: (ref, content) => {
+      const message = messages.find((candidate) => candidate.ref.ts === ref.ts)
+      if (message !== undefined) {
+        message.content = content
+        message.eventPayload = content.metadata?.event_payload ?? {}
+      }
+      return okAsync(undefined)
     },
     findMessageByMetadata: (eventType, matcher) =>
       okAsync(find(eventType, matcher)[0] ?? null),

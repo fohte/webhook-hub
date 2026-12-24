@@ -190,6 +190,71 @@ describe('createTqClient', () => {
     })
   })
 
+  it('completes a task and comments on it', async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ id: taskResponse.id }), {
+          status: 201,
+        }),
+      ),
+    )
+    const client = createTqClient('http://tq.example.test:3001', fetchImpl)
+
+    const results = [
+      (await client.completeTask(taskResponse.id)).isOk(),
+      (await client.addTaskComment(taskResponse.id, 'Example note')).isOk(),
+    ]
+
+    const request = {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-author': 'service:webhook-hub',
+      },
+      signal: 'timeout',
+    }
+    const observed = observeResult(results, fetchImpl.mock.calls)
+    expect(observed).toEqual({
+      result: [true, true],
+      requests: [
+        {
+          ...request,
+          url: `http://tq.example.test:3001/api/tasks/${taskResponse.id}/complete`,
+          body: '{"statusReason":"completed"}',
+        },
+        {
+          ...request,
+          url: `http://tq.example.test:3001/api/tasks/${taskResponse.id}/comments`,
+          body: '{"content":"Example note"}',
+        },
+      ],
+    })
+  })
+
+  it('returns the HTTP status of a rejected completion', async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response(null, { status: 409 }))
+    const client = createTqClient('http://tq.example.test:3001', fetchImpl)
+
+    const result = await client.completeTask(taskResponse.id).match(
+      () => ({ ok: true as const }),
+      (error) => ({
+        ok: false as const,
+        name: error.name,
+        message: error.message,
+        status: error.status,
+      }),
+    )
+
+    expect(result).toEqual({
+      ok: false,
+      name: 'TqApiError',
+      message: 'TQ API returned HTTP 409',
+      status: 409,
+    })
+  })
+
   it('returns an API error when task creation fails', async () => {
     const fetchImpl = vi
       .fn<typeof fetch>()

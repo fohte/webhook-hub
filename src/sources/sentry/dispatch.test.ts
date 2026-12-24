@@ -14,6 +14,9 @@ vi.mock('@fohte/service-kit/observability', () => ({
   captureWithFingerprint: vi.fn(),
 }))
 
+// Freeze the clock so recovery times recorded in metadata are deterministic.
+vi.useFakeTimers({ toFake: ['Date'] })
+
 const createNotifier = () => ({
   postMessage: vi
     .fn<DispatchContext['notifier']['postMessage']>()
@@ -228,6 +231,17 @@ const expectedTodoSentryContent = {
   },
 }
 
+const expectedCreatedSentryContent = {
+  ...expectedTodoSentryContent,
+  metadata: {
+    event_type: 'alert_task',
+    event_payload: {
+      ...expectedTodoSentryContent.metadata.event_payload,
+      tq_task_created: true,
+    },
+  },
+}
+
 describe('dispatch', () => {
   it('posts a triggered event_alert and returns notified', async () => {
     const notifier = createNotifier()
@@ -260,6 +274,7 @@ describe('dispatch', () => {
                 sentry_issue_id: SENTRY_ISSUE_ID,
                 tq_task_status: 'todo',
                 tq_task_status_reason: 'none',
+                tq_task_created: true,
               },
             },
           },
@@ -442,6 +457,7 @@ describe('dispatch', () => {
             sentry_issue_id: SENTRY_ISSUE_ID,
             tq_task_status: 'todo',
             tq_task_status_reason: 'none',
+            tq_task_created: true,
           },
         },
       ],
@@ -450,20 +466,27 @@ describe('dispatch', () => {
   })
 
   it.each([
-    { state: 'open', statuses: ['todo'], taskCalls: [] },
+    {
+      state: 'open',
+      statuses: ['todo'],
+      taskCalls: [],
+      posted: expectedTodoSentryContent,
+    },
     {
       state: 'completed',
       statuses: ['completed'],
       taskCalls: [[expectedTaskRequest]],
+      posted: expectedCreatedSentryContent,
     },
     {
       state: 'completed despite a newer todo notification',
       statuses: ['todo', 'completed'],
       taskCalls: [[expectedTaskRequest]],
+      posted: expectedCreatedSentryContent,
     },
   ])(
     'handles a repeated alert whose earlier task is $state',
-    async ({ statuses, taskCalls }) => {
+    async ({ statuses, taskCalls, posted }) => {
       const notifier = createNotifier()
       const tqClient = createTqClient()
       // The task number is readable only from the message text.
@@ -498,7 +521,7 @@ describe('dispatch', () => {
       ).toEqual({
         outcome: 'notified',
         taskCalls,
-        postMessageCalls: [[expectedTodoSentryContent]],
+        postMessageCalls: [[posted]],
       })
     },
   )
@@ -529,7 +552,7 @@ describe('dispatch', () => {
       outcome: ['notified', 'notified'],
       taskCalls: [[expectedTaskRequest]],
       postMessageCalls: [
-        [expectedTodoSentryContent],
+        [expectedCreatedSentryContent],
         [expectedTodoSentryContent],
       ],
     })
@@ -556,7 +579,7 @@ describe('dispatch', () => {
     ).toEqual({
       outcome: 'notified',
       taskCalls: [[expectedTaskRequest]],
-      postMessageCalls: [[expectedTodoSentryContent]],
+      postMessageCalls: [[expectedCreatedSentryContent]],
     })
   })
 
@@ -620,6 +643,38 @@ describe('dispatch', () => {
         [olderMessageRef, setSourceAlertResolved(olderContent, true)],
       ],
     })
+  })
+
+  it('drops the recovery time of a notification too large to fold when unresolved', async () => {
+    const history = createSlackHistory()
+    const notifier = createNotifier()
+    notifier.findMessagesByMetadata.mockImplementation(
+      history.findMessagesByMetadata,
+    )
+    notifier.updateMessage.mockImplementation(history.updateMessage)
+    const content: SlackMessageContent = {
+      text: ISSUE_TITLE,
+      metadata: {
+        event_type: 'alert_task',
+        event_payload: {
+          sentry_issue_id: SENTRY_ISSUE_ID,
+          note: 'x'.repeat(4_000),
+        },
+      },
+    }
+    await history.postMessage(content)
+
+    for (const action of ['resolved', 'unresolved']) {
+      await dispatchOutcome(createContext(notifier), {
+        resource: 'issue',
+        payload: { action, data: { issue: { id: SENTRY_ISSUE_ID } } },
+      })
+    }
+
+    expect(notifier.updateMessage.mock.calls.map(([, sent]) => sent)).toEqual([
+      setSourceAlertResolved(content, true),
+      content,
+    ])
   })
 
   it('restores the matching Sentry notification when an issue is unresolved', async () => {

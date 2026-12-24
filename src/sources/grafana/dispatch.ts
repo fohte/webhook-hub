@@ -11,12 +11,19 @@ import { logger } from '#logger'
 import { setSourceAlertResolved } from '#plugins/tq/alert-source-appearance'
 import { addTqTaskStatus, readTqTaskStatusState } from '#plugins/tq/alert-task'
 import {
+  type AlertTaskRef,
   alertTaskRefPayload,
   findOrCreateAlertTask,
+  grafanaAlertLockKey,
   readAlertTaskRef,
   withAlertLock,
 } from '#plugins/tq/alert-task-reuse'
-import { type TqClient, type TqTaskRef } from '#plugins/tq/tq-client'
+import {
+  SOURCE_RESOLVED_AT_KEY,
+  TQ_REOPENED_AT_KEY,
+  TQ_TASK_CREATED_KEY,
+} from '#plugins/tq/alert-task-snapshot'
+import { type TqClient } from '#plugins/tq/tq-client'
 import {
   SlackApiError,
   type SlackHistorySearchOptions,
@@ -78,9 +85,34 @@ const extractAlerts = (payload: unknown): GrafanaAlert[] => {
   return payload['alerts'].filter(isGrafanaAlert)
 }
 
+// Metadata is rebuilt on every delivery, so recorded fields are carried over.
+const carriedFields = (
+  alert: GrafanaAlert,
+  previous: Record<string, unknown> | undefined,
+): Record<string, unknown> => {
+  const keys = [
+    TQ_TASK_CREATED_KEY,
+    TQ_REOPENED_AT_KEY,
+    ...(alert.status === 'resolved' ? [SOURCE_RESOLVED_AT_KEY] : []),
+  ]
+  return Object.fromEntries(
+    keys.flatMap((key) => {
+      const value = previous?.[key]
+      return value === undefined ? [] : [[key, value]]
+    }),
+  )
+}
+
+// Grafana sends `0001-01-01T00:00:00Z` as the `endsAt` of an unfinished alert.
+const readResolvedAt = (alert: GrafanaAlert): string =>
+  alert.endsAt !== undefined && Date.parse(alert.endsAt) > 0
+    ? alert.endsAt
+    : new Date().toISOString()
+
 const buildMetadata = (
   alert: GrafanaAlert,
-  task: TqTaskRef | null,
+  task: AlertTaskRef | null,
+  previous: Record<string, unknown> | undefined,
 ): SlackMessageMetadata => ({
   event_type: 'grafana_alert',
   event_payload: {
@@ -89,6 +121,7 @@ const buildMetadata = (
     grafana_alert_key: buildGrafanaAlertKey(alert.labels),
     grafana_status: alert.status,
     ...alertTaskRefPayload(task),
+    ...carriedFields(alert, previous),
   },
 })
 
@@ -241,7 +274,8 @@ const dispatchAlert = (
         const panelImageFileId = readPanelImageFileId(
           existing === null ? undefined : existing.eventPayload,
         )
-        const metadata = buildMetadata(alert, task)
+        const metadata = buildMetadata(alert, task, existing?.eventPayload)
+        const resolvedAt = readResolvedAt(alert)
         const previousStatus = readTqTaskStatusState(
           existing === null ? undefined : existing.eventPayload,
         )
@@ -255,7 +289,11 @@ const dispatchAlert = (
             previousStatus,
           )
         const withSourceStatus = (content: SlackMessageContent) =>
-          setSourceAlertResolved(content, alert.status === 'resolved')
+          setSourceAlertResolved(
+            content,
+            alert.status === 'resolved',
+            resolvedAt,
+          )
         const contentWithoutPanelImage = withSourceStatus(
           withTaskStatus(baseContent),
         )
@@ -311,7 +349,7 @@ const dispatchAlertWithLock = (
 ): ResultAsync<DispatchOutcome, SlackApiError> =>
   withAlertLock(
     ctx.notifier,
-    ['grafana', buildGrafanaAlertKey(alert.labels)],
+    grafanaAlertLockKey(buildGrafanaAlertKey(alert.labels)),
     'failed to dispatch Grafana alert',
     () => dispatchAlert(ctx, alert),
   )

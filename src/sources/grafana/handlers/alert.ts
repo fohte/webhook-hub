@@ -1,3 +1,4 @@
+import { formatJst } from '#format-jst'
 import type { CreateTaskRequest } from '#plugins/tq/generated/tq-contract'
 import type { SlackBlock, SlackMessageContent } from '#slack'
 import { escapeSlackMrkdwn } from '#slack-mrkdwn'
@@ -64,20 +65,6 @@ const renderTaskDetails = (
   }
 
   return result
-}
-
-const formatStartedAt = (startsAt: string): string => {
-  const timestamp = Date.parse(startsAt)
-  if (!Number.isFinite(timestamp)) return startsAt
-
-  const jstDate = new Date(timestamp + 9 * 60 * 60 * 1000)
-  const pad = (value: number): string => String(value).padStart(2, '0')
-  const year = String(jstDate.getUTCFullYear()).padStart(4, '0')
-  const month = pad(jstDate.getUTCMonth() + 1)
-  const day = pad(jstDate.getUTCDate())
-  const hours = pad(jstDate.getUTCHours())
-  const minutes = pad(jstDate.getUTCMinutes())
-  return `${year}-${month}-${day} ${hours}:${minutes} JST`
 }
 
 const renderCodeBlock = (value: string): string => {
@@ -173,7 +160,7 @@ const renderTaskDescription = (
     '',
     taskTitle,
     '',
-    `- 開始: ${formatStartedAt(alert.startsAt)}`,
+    `- 開始: ${formatJst(alert.startsAt)}`,
   ].join('\n')
   const actionSection = [
     '## やること',
