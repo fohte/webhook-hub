@@ -16,6 +16,14 @@ export const TQ_REOPENED_AT_KEY = 'tq_task_reopened_at'
 // The metadata limit is unpublished, so this is a conservative local cap.
 const MAX_SLACK_METADATA_BYTES = 4_000
 
+// A folded notification may lack a recovery time, and one too large to fold has
+// no snapshot.
+export const isSourceResolved = (
+  eventPayload: Record<string, unknown>,
+): boolean =>
+  eventPayload[SOURCE_RESOLVED_AT_KEY] !== undefined ||
+  eventPayload[TQ_ORIGINAL_CONTENT_KEY] !== undefined
+
 export interface TqOriginalContent {
   text: string
   color?: string

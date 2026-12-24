@@ -19,10 +19,7 @@ import {
   githubAlertLockKey,
   withAlertLock,
 } from '#plugins/tq/alert-task-reuse'
-import {
-  SOURCE_RESOLVED_AT_KEY,
-  TQ_ORIGINAL_CONTENT_KEY,
-} from '#plugins/tq/alert-task-snapshot'
+import { isSourceResolved } from '#plugins/tq/alert-task-snapshot'
 import { type TqClient, type TqTaskRef } from '#plugins/tq/tq-client'
 import {
   SlackApiError,
@@ -111,8 +108,7 @@ const resolveWorkflowRunAlerts = (
           typeof alertRunId === 'number' &&
           alertRunId <= input.runId &&
           typeof alertId === 'string' &&
-          payload[TQ_ORIGINAL_CONTENT_KEY] === undefined &&
-          payload[SOURCE_RESOLVED_AT_KEY] === undefined
+          !isSourceResolved(payload)
         )
       },
       { maxPages: 2 },

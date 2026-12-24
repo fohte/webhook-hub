@@ -10,8 +10,8 @@ import {
   withAlertLock,
 } from '#plugins/tq/alert-task-reuse'
 import {
+  isSourceResolved,
   SOURCE_RESOLVED_AT_KEY,
-  TQ_ORIGINAL_CONTENT_KEY,
   TQ_REOPENED_AT_KEY,
 } from '#plugins/tq/alert-task-snapshot'
 import type { TqTaskCloser } from '#plugins/tq/tq-client'
@@ -43,11 +43,8 @@ const findTaskMessages = (
     },
   )
 
-// Notifications folded before recovery times were recorded have no time.
 const isRecovered = (payload: Record<string, unknown>): boolean =>
-  payload[SOURCE_RESOLVED_AT_KEY] !== undefined ||
-  payload[TQ_ORIGINAL_CONTENT_KEY] !== undefined ||
-  payload['grafana_status'] === 'resolved'
+  isSourceResolved(payload) || payload['grafana_status'] === 'resolved'
 
 const latestTime = (values: unknown[]): number =>
   Math.max(
@@ -180,7 +177,11 @@ const closeRecoveredAlertTasks = async (
   }
 }
 
-/** Closes tasks whose alerts recovered and have not fired again, every hour. */
+/**
+ * Every hour, first after one hour, completes and comments on the tasks whose
+ * alerts all recovered and have not fired again for seven days. `stop` also
+ * waits for a running check.
+ */
 export const startAlertTaskCloser = (
   notifier: SlackNotifier,
   tqClient: TqTaskCloser,

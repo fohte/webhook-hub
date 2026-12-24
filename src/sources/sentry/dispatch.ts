@@ -2,18 +2,14 @@ import { errAsync, okAsync, type ResultAsync } from 'neverthrow'
 
 import { logger } from '#logger'
 import { setSourceAlertResolved } from '#plugins/tq/alert-source-appearance'
-import {
-  addTqTaskStatus,
-  createAlertTask,
-  TQ_ORIGINAL_CONTENT_KEY,
-} from '#plugins/tq/alert-task'
+import { addTqTaskStatus, createAlertTask } from '#plugins/tq/alert-task'
 import {
   alertTaskRefPayload,
   findOrCreateAlertTask,
   sentryAlertLockKey,
   withAlertLock,
 } from '#plugins/tq/alert-task-reuse'
-import { SOURCE_RESOLVED_AT_KEY } from '#plugins/tq/alert-task-snapshot'
+import { isSourceResolved } from '#plugins/tq/alert-task-snapshot'
 import { type TqClient, type TqTaskRef } from '#plugins/tq/tq-client'
 import {
   SlackApiError,
@@ -75,10 +71,11 @@ const applyIssueStateChange = (
           result.andThen((state) => {
             if (existing.content === undefined) return okAsync(state)
 
-            const isResolved =
-              existing.eventPayload[TQ_ORIGINAL_CONTENT_KEY] !== undefined ||
-              existing.eventPayload[SOURCE_RESOLVED_AT_KEY] !== undefined
-            if (isResolved === stateChange.resolved) return okAsync(state)
+            if (
+              isSourceResolved(existing.eventPayload) === stateChange.resolved
+            ) {
+              return okAsync(state)
+            }
 
             const updatedContent = setSourceAlertResolved(
               existing.content,

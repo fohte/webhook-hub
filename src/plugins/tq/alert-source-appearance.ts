@@ -118,7 +118,11 @@ const unfoldSource = (content: SlackMessageContent): SlackMessageContent => {
   }
 }
 
-/** The recovery time is recorded even when the message cannot be folded. */
+/**
+ * Resolving folds the message and records `resolvedAt`, even when the message
+ * cannot be folded. A time already recorded is kept. Unresolving removes it.
+ * A message without metadata is not changed by resolving.
+ */
 export const setSourceAlertResolved = (
   content: SlackMessageContent,
   resolved: boolean,
