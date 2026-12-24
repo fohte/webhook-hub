@@ -46,7 +46,7 @@ export interface SlackMessageRef {
   ts: string
 }
 
-interface SlackMessageMatch {
+export interface SlackMessageMatch {
   ref: SlackMessageRef
   eventPayload: Record<string, unknown>
   content?: SlackMessageContent

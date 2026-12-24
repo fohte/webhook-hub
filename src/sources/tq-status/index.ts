@@ -11,6 +11,8 @@ export const createTqStatusSource = (
 ): WebhookSource => ({
   name: 'tq',
   path: '/tq',
+  // tq aborts delivery after 5 seconds, which the Slack history lookup can exceed.
+  acknowledgeBeforeDispatch: true,
   extractContext: extractTqStatusContext,
   verify: (rawBody, headers) =>
     verifyTqStatusSignature(rawBody, headers, webhookSecret),
