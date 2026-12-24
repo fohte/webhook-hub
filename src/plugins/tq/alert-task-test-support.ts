@@ -1,9 +1,13 @@
 import { gunzipSync } from 'node:zlib'
 
-import { Result } from 'neverthrow'
+import { okAsync, Result } from 'neverthrow'
 
 import { TQ_ORIGINAL_CONTENT_KEY } from '#plugins/tq/alert-task'
-import type { SlackMessageContent } from '#slack'
+import type {
+  SlackMessageContent,
+  SlackMessageRef,
+  SlackNotifier,
+} from '#slack'
 
 export type DecodedSlackMessageContent = Omit<
   SlackMessageContent,
@@ -48,5 +52,46 @@ export const normalizeTqOriginalContentSnapshot = (
         [TQ_ORIGINAL_CONTENT_KEY]: decoded,
       },
     },
+  }
+}
+
+/** Slack history fake: posted messages become searchable, newest first. */
+export const createSlackHistory = (): Pick<
+  SlackNotifier,
+  'postMessage' | 'findMessageByMetadata' | 'findMessagesByMetadata'
+> => {
+  const messages: {
+    ref: SlackMessageRef
+    content: SlackMessageContent
+    eventType: string
+    eventPayload: Record<string, unknown>
+  }[] = []
+  const find = (
+    eventType: string | readonly string[],
+    matcher: (payload: Record<string, unknown>) => boolean,
+  ) =>
+    messages.filter(
+      (message) =>
+        (typeof eventType === 'string'
+          ? eventType === message.eventType
+          : eventType.includes(message.eventType)) &&
+        matcher(message.eventPayload),
+    )
+
+  return {
+    postMessage: (content) => {
+      const ref = { channel: 'C1', ts: String(messages.length + 1) }
+      messages.unshift({
+        ref,
+        content,
+        eventType: content.metadata?.event_type ?? '',
+        eventPayload: content.metadata?.event_payload ?? {},
+      })
+      return okAsync(ref)
+    },
+    findMessageByMetadata: (eventType, matcher) =>
+      okAsync(find(eventType, matcher)[0] ?? null),
+    findMessagesByMetadata: (eventType, matcher) =>
+      okAsync(find(eventType, matcher)),
   }
 }

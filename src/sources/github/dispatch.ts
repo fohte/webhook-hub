@@ -7,17 +7,20 @@ import type {
   StarCreatedEvent,
   WorkflowRunCompletedEvent,
 } from '@octokit/webhooks-types'
-import { errAsync, okAsync, type Result, ResultAsync } from 'neverthrow'
+import { errAsync, okAsync, type ResultAsync } from 'neverthrow'
 
 import type { GitHubClient } from '#github-client'
 import { logger } from '#logger'
 import { setSourceAlertResolved } from '#plugins/tq/alert-source-appearance'
-import { addTqTaskStatus, createAlertTask } from '#plugins/tq/alert-task'
+import { addTqTaskStatus } from '#plugins/tq/alert-task'
+import {
+  findOrCreateAlertTask,
+  withAlertLock,
+} from '#plugins/tq/alert-task-reuse'
 import { TQ_ORIGINAL_CONTENT_KEY } from '#plugins/tq/alert-task-snapshot'
 import { type TqClient, type TqTaskRef } from '#plugins/tq/tq-client'
 import {
   SlackApiError,
-  type SlackBlock,
   type SlackMessageContent,
   type SlackMessageMetadata,
   type SlackNotifier,
@@ -57,55 +60,6 @@ export interface DispatchContext {
   ciAlertRules: CiAlertRule[]
 }
 
-const workflowRunAlertLocks = new WeakMap<
-  SlackNotifier,
-  Map<string, Promise<void>>
->()
-
-const withWorkflowRunAlertLock = (
-  ctx: DispatchContext,
-  input: WorkflowRunInput,
-  branch: string,
-  dispatchAlert: () => ResultAsync<DispatchOutcome, SlackApiError>,
-): ResultAsync<DispatchOutcome, SlackApiError> => {
-  const locks =
-    workflowRunAlertLocks.get(ctx.notifier) ?? new Map<string, Promise<void>>()
-  workflowRunAlertLocks.set(ctx.notifier, locks)
-
-  const key = JSON.stringify([input.repo, input.workflowId, branch])
-  const previous = locks.get(key) ?? Promise.resolve()
-  let release = () => {}
-  const lock = new Promise<void>((resolve) => {
-    release = resolve
-  })
-  locks.set(key, lock)
-
-  const finish = (): void => {
-    if (locks.get(key) === lock) {
-      locks.delete(key)
-      if (locks.size === 0) workflowRunAlertLocks.delete(ctx.notifier)
-    }
-    release()
-  }
-
-  const queuedDispatch: Promise<Result<DispatchOutcome, SlackApiError>> =
-    previous.then(async () => await dispatchAlert())
-
-  return ResultAsync.fromPromise(
-    queuedDispatch,
-    (cause) => new SlackApiError('failed to dispatch workflow alert', cause),
-  )
-    .andThen((result) => result)
-    .map((outcome) => {
-      finish()
-      return outcome
-    })
-    .mapErr((error) => {
-      finish()
-      return error
-    })
-}
-
 interface ParsedEvent {
   name: string
   payload: unknown
@@ -127,84 +81,6 @@ const createWorkflowRunAlertMetadata = (
     github_alert_id: randomUUID(),
   },
 })
-
-const readWorkflowRunTaskRef = (message: {
-  eventPayload: Record<string, unknown>
-  content?: SlackMessageContent
-}): TqTaskRef | null => {
-  const id = message.eventPayload['task_id']
-  if (typeof id !== 'string') return null
-
-  const taskNumber = message.eventPayload['task_number']
-  if (
-    typeof taskNumber === 'number' &&
-    Number.isSafeInteger(taskNumber) &&
-    taskNumber > 0
-  ) {
-    return { id, number: taskNumber }
-  }
-
-  const content = message.content
-  if (content === undefined) return null
-
-  const blockTexts = (block: SlackBlock): string[] => {
-    switch (block.type) {
-      case 'header':
-        return [block.text.text]
-      case 'section':
-        return [
-          ...(block.text === undefined ? [] : [block.text.text]),
-          ...(block.fields?.map(({ text }) => text) ?? []),
-        ]
-      case 'context':
-        return block.elements.flatMap((element) =>
-          element.type === 'mrkdwn' || element.type === 'plain_text'
-            ? [element.text]
-            : [],
-        )
-      case 'image':
-        return []
-    }
-  }
-  const text = [
-    content.text,
-    ...(content.blocks?.flatMap(blockTexts) ?? []),
-    ...(content.additionalAttachments ?? []).flatMap((attachment) => [
-      attachment.text,
-      ...(attachment.blocks?.flatMap(blockTexts) ?? []),
-    ]),
-  ]
-  const match = text
-    .map((value) => /\/tasks\/([^|]+)\|tq #(\d+)>/u.exec(value))
-    .find((candidate) => candidate?.[1] === id)
-  if (match === undefined || match === null) return null
-
-  const number = Number(match[2])
-  return Number.isSafeInteger(number) && number > 0 ? { id, number } : null
-}
-
-const findReusableWorkflowRunTask = (
-  ctx: DispatchContext,
-  input: WorkflowRunInput,
-  branch: string,
-): ResultAsync<TqTaskRef | null, SlackApiError> =>
-  ctx.notifier
-    .findMessagesByMetadata(
-      'alert_task',
-      (payload) =>
-        payload['github_repo'] === input.repo &&
-        payload['github_workflow_id'] === input.workflowId &&
-        payload['github_branch'] === branch &&
-        payload['tq_task_status'] !== 'completed',
-      { maxPages: 2 },
-    )
-    .map((messages) => {
-      for (const message of messages) {
-        const task = readWorkflowRunTaskRef(message)
-        if (task !== null) return task
-      }
-      return null
-    })
 
 const resolveWorkflowRunAlerts = (
   ctx: DispatchContext,
@@ -325,50 +201,52 @@ export const dispatch = (
           event: 'workflow_run',
           repo: note.repo,
         }
-        return withWorkflowRunAlertLock(ctx, input, branch, () =>
-          findReusableWorkflowRunTask(ctx, input, branch)
-            .orElse((error) => {
-              logger.warn(
-                { err: error, ...extras },
-                'github_workflow_alert_lookup_failed',
-              )
-              return okAsync<TqTaskRef | null>(null)
+        return withAlertLock(
+          ctx.notifier,
+          ['github', input.repo, input.workflowId, branch],
+          'failed to dispatch workflow alert',
+          () =>
+            findOrCreateAlertTask(ctx.notifier, ctx.tqClient, {
+              eventType: 'alert_task',
+              isSameAlert: (payload) =>
+                payload['github_repo'] === input.repo &&
+                payload['github_workflow_id'] === input.workflowId &&
+                payload['github_branch'] === branch,
+              history: { maxPages: 2 },
+              lookupFailureLog: 'github_workflow_alert_lookup_failed',
+              request: note.task,
+              extras,
             })
-            .andThen((existingTask) =>
-              existingTask === null
-                ? createAlertTask(ctx.tqClient, note.task, extras)
-                : okAsync(existingTask),
-            )
-            .andThen((task) => {
-              const content = addTqTaskStatus(
-                note.content,
-                task,
-                ctx.tqWebUrl,
-                createWorkflowRunAlertMetadata(
-                  {
-                    repo: input.repo,
-                    workflowId: input.workflowId,
-                    branch,
-                    runId: input.runId,
-                  },
+              .andThen((task) => {
+                const content = addTqTaskStatus(
+                  note.content,
                   task,
-                ),
-              )
-              return ctx.notifier.postMessage(content)
-            })
-            .map((): DispatchOutcome => {
-              logger.info(
-                {
-                  delivery_id: ctx.deliveryId,
-                  event: 'workflow_run',
-                  repo: note.repo,
-                  workflow: note.workflow,
-                  url: note.url,
-                },
-                'slack_notified',
-              )
-              return 'notified'
-            }),
+                  ctx.tqWebUrl,
+                  createWorkflowRunAlertMetadata(
+                    {
+                      repo: input.repo,
+                      workflowId: input.workflowId,
+                      branch,
+                      runId: input.runId,
+                    },
+                    task,
+                  ),
+                )
+                return ctx.notifier.postMessage(content)
+              })
+              .map((): DispatchOutcome => {
+                logger.info(
+                  {
+                    delivery_id: ctx.deliveryId,
+                    event: 'workflow_run',
+                    repo: note.repo,
+                    workflow: note.workflow,
+                    url: note.url,
+                  },
+                  'slack_notified',
+                )
+                return 'notified'
+              }),
         )
       })
     }

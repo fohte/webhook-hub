@@ -7,7 +7,11 @@ import {
   createAlertTask,
   TQ_ORIGINAL_CONTENT_KEY,
 } from '#plugins/tq/alert-task'
-import { type TqClient } from '#plugins/tq/tq-client'
+import {
+  findOrCreateAlertTask,
+  withAlertLock,
+} from '#plugins/tq/alert-task-reuse'
+import { type TqClient, type TqTaskRef } from '#plugins/tq/tq-client'
 import {
   SlackApiError,
   type SlackMessageMetadata,
@@ -131,40 +135,55 @@ export const dispatch = (
   if (note === null) return okAsync('ignored')
   const issueId = readSentryIssueId(typed)
 
-  return createAlertTask(ctx.tqClient, note.task, {
+  const extras = {
     delivery_id: ctx.deliveryId,
     event: 'sentry_issue_alert',
     url: note.webUrl,
-  })
-    .andThen((task) =>
-      ctx.notifier.postMessage(
-        addTqTaskStatus(
-          note.content,
-          task,
-          ctx.tqWebUrl,
-          issueId === null
-            ? undefined
-            : ({
+  }
+  const post = (task: TqTaskRef | null, metadata?: SlackMessageMetadata) =>
+    ctx.notifier.postMessage(
+      addTqTaskStatus(note.content, task, ctx.tqWebUrl, metadata),
+    )
+  const posted =
+    issueId === null
+      ? createAlertTask(ctx.tqClient, note.task, extras).andThen((task) =>
+          post(task),
+        )
+      : withAlertLock(
+          ctx.notifier,
+          ['sentry', issueId],
+          'failed to dispatch Sentry alert',
+          () =>
+            findOrCreateAlertTask(ctx.notifier, ctx.tqClient, {
+              eventType: 'alert_task',
+              isSameAlert: (payload) => payload['sentry_issue_id'] === issueId,
+              lookupFailureLog: 'sentry_alert_task_lookup_failed',
+              request: note.task,
+              extras,
+            }).andThen((task) =>
+              post(task, {
                 event_type: 'alert_task',
                 event_payload: {
                   sentry_issue_id: issueId,
-                  ...(task === null ? {} : { task_id: task.id }),
+                  ...(task === null
+                    ? {}
+                    : { task_id: task.id, task_number: task.number }),
                 },
-              } satisfies SlackMessageMetadata),
-        ),
-      ),
+              }),
+            ),
+        )
+
+  return posted.map((): DispatchOutcome => {
+    logger.info(
+      {
+        delivery_id: ctx.deliveryId,
+        event: 'sentry_issue_alert',
+        title: note.title,
+        level: note.level,
+        url: note.webUrl,
+      },
+      'slack_notified',
     )
-    .map((): DispatchOutcome => {
-      logger.info(
-        {
-          delivery_id: ctx.deliveryId,
-          event: 'sentry_issue_alert',
-          title: note.title,
-          level: note.level,
-          url: note.webUrl,
-        },
-        'slack_notified',
-      )
-      return 'notified'
-    })
+    return 'notified'
+  })
 }
