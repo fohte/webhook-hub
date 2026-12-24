@@ -103,12 +103,12 @@ The message is posted as a Slack attachment with a red border, containing Block 
 1. **header** — `🚨 {workflow name} failed` or `cancelled`
 2. **section** — four fields:
 
-   | Field      | Content                                                                                                                                |
-   | ---------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-   | Repository | `{repo}`                                                                                                                               |
-   | 起点の PR  | `#{PR number} {PR title}` linked to the merged PR, or the commit message's first line when no PR is found for `push`; `なし` otherwise |
-   | 失敗箇所   | `` `{job name}` › `{step name}` `` for the first failed or cancelled job/step, or `不明` when unavailable                              |
-   | トリガー   | `push`, `定期実行` for `schedule`, `` `@{actor}` が手動実行 `` for `workflow_dispatch`, or `` `{event}` 起因 `` for other triggers     |
+   | Field      | Content                                                                                                                                                        |
+   | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | Repository | `{repo}`                                                                                                                                                       |
+   | 起点の PR  | `#{PR number} {PR title}` linked to the merged PR, or the commit message's first line when no PR is found for `push`; `なし` otherwise                         |
+   | 失敗箇所   | `` `{job name}` › `{step name}` `` for the first failed or cancelled job/step, or `不明` when unavailable                                                      |
+   | トリガー   | `push`, `定期実行` for `schedule`, `` `@{actor}` が手動実行 `` (`手動実行` without a name) for `workflow_dispatch`, or `` `{event}` 起因 `` for other triggers |
 
 3. **context** — `<run url|View run>`
 
