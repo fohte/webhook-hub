@@ -11,6 +11,8 @@ import {
 } from '#slack'
 
 export const TQ_ORIGINAL_CONTENT_KEY = 'tq_original_content_v1'
+export const SOURCE_RESOLVED_AT_KEY = 'source_resolved_at'
+export const TQ_REOPENED_AT_KEY = 'tq_task_reopened_at'
 // The metadata limit is unpublished, so this is a conservative local cap.
 const MAX_SLACK_METADATA_BYTES = 4_000
 

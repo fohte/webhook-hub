@@ -16,9 +16,13 @@ import { addTqTaskStatus } from '#plugins/tq/alert-task'
 import {
   alertTaskRefPayload,
   findOrCreateAlertTask,
+  githubAlertLockKey,
   withAlertLock,
 } from '#plugins/tq/alert-task-reuse'
-import { TQ_ORIGINAL_CONTENT_KEY } from '#plugins/tq/alert-task-snapshot'
+import {
+  SOURCE_RESOLVED_AT_KEY,
+  TQ_ORIGINAL_CONTENT_KEY,
+} from '#plugins/tq/alert-task-snapshot'
 import { type TqClient, type TqTaskRef } from '#plugins/tq/tq-client'
 import {
   SlackApiError,
@@ -107,7 +111,8 @@ const resolveWorkflowRunAlerts = (
           typeof alertRunId === 'number' &&
           alertRunId <= input.runId &&
           typeof alertId === 'string' &&
-          payload[TQ_ORIGINAL_CONTENT_KEY] === undefined
+          payload[TQ_ORIGINAL_CONTENT_KEY] === undefined &&
+          payload[SOURCE_RESOLVED_AT_KEY] === undefined
         )
       },
       { maxPages: 2 },
@@ -204,7 +209,7 @@ export const dispatch = (
         }
         return withAlertLock(
           ctx.notifier,
-          ['github', input.repo, input.workflowId, branch],
+          githubAlertLockKey(input.repo, input.workflowId, branch),
           'failed to dispatch workflow alert',
           () =>
             findOrCreateAlertTask(ctx.notifier, ctx.tqClient, {

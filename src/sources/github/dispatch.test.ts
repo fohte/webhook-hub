@@ -18,6 +18,9 @@ vi.mock('@fohte/service-kit/observability', () => ({
   captureWithFingerprint: vi.fn(),
 }))
 
+const NOW = '2026-02-03T04:05:06.000Z'
+vi.useFakeTimers({ toFake: ['Date'], now: new Date(NOW) })
+
 const createNotifier = () => ({
   postMessage: vi
     .fn<SlackNotifier['postMessage']>()
@@ -262,6 +265,7 @@ const foldedWorkflowAlertContent = (
           ...content.metadata,
           event_payload: {
             ...content.metadata.event_payload,
+            source_resolved_at: NOW,
             [TQ_ORIGINAL_CONTENT_KEY]: 'normalized-snapshot',
           },
         },

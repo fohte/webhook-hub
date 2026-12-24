@@ -14,6 +14,9 @@ vi.mock('@fohte/service-kit/observability', () => ({
   captureWithFingerprint: vi.fn(),
 }))
 
+// Recovery times are recorded in metadata.
+vi.useFakeTimers({ toFake: ['Date'] })
+
 const createNotifier = () => ({
   postMessage: vi
     .fn<DispatchContext['notifier']['postMessage']>()

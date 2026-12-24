@@ -29,6 +29,9 @@ vi.mock('@fohte/service-kit/observability', () => ({
   captureWithFingerprint: vi.fn(),
 }))
 
+const NOW = '2026-02-03T04:05:06.000Z'
+vi.useFakeTimers({ toFake: ['Date'], now: new Date(NOW) })
+
 const TQ_TASK_REF = {
   id: '00000000-0000-4000-8000-000000000009',
   number: 9,
@@ -286,6 +289,7 @@ const expectedFoldedGrafanaContent = (options: {
       event_payload: {
         ...original.metadata.event_payload,
         grafana_status: 'resolved',
+        source_resolved_at: NOW,
         [TQ_ORIGINAL_CONTENT_KEY]: expectedTqOriginalContentSnapshot(original),
       },
     },

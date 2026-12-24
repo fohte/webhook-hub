@@ -1,6 +1,7 @@
 import { errAsync, okAsync, type ResultAsync } from 'neverthrow'
 
 import { formatTqTaskStatus, updateTqTaskStatus } from '#plugins/tq/alert-task'
+import { forgetClosedAlertTask } from '#plugins/tq/alert-task-reuse'
 import { TaskStatusChangedWebhookEvent } from '#plugins/tq/generated/tq-contract'
 import { SlackApiError, type SlackNotifier } from '#slack'
 import type { DispatchOutcome } from '#webhook-source'
@@ -20,6 +21,7 @@ export const dispatchTqTaskStatusChanged = (
   if (!parsed.success) return okAsync<DispatchOutcome>('ignored')
 
   const { task, occurredAt } = parsed.data
+  if (task.status === 'todo') forgetClosedAlertTask(notifier, task.id)
   return findAlertMessages(notifier, task.id).andThen((messages) => {
     const statusInfo = {
       task: { id: task.id, number: task.number },
