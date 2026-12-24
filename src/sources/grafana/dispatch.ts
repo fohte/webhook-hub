@@ -9,11 +9,13 @@ import {
 
 import { logger } from '#logger'
 import { setSourceAlertResolved } from '#plugins/tq/alert-source-appearance'
+import { addTqTaskStatus, readTqTaskStatusState } from '#plugins/tq/alert-task'
 import {
-  addTqTaskStatus,
-  createAlertTask,
-  readTqTaskStatusState,
-} from '#plugins/tq/alert-task'
+  alertTaskRefPayload,
+  findOrCreateAlertTask,
+  readAlertTaskRef,
+  withAlertLock,
+} from '#plugins/tq/alert-task-reuse'
 import { type TqClient, type TqTaskRef } from '#plugins/tq/tq-client'
 import {
   SlackApiError,
@@ -22,6 +24,7 @@ import {
   type SlackMessageMetadata,
   type SlackNotifier,
 } from '#slack'
+import { buildGrafanaAlertKey } from '#sources/grafana/alert-key'
 import {
   buildGrafanaAlertNotification,
   type GrafanaAlert,
@@ -41,11 +44,6 @@ export interface DispatchContext {
   tqClient: TqClient
   tqWebUrl: string
 }
-
-const alertDispatchLocks = new WeakMap<
-  SlackNotifier,
-  Map<string, Promise<void>>
->()
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -80,14 +78,6 @@ const extractAlerts = (payload: unknown): GrafanaAlert[] => {
   return payload['alerts'].filter(isGrafanaAlert)
 }
 
-const readTaskRef = (payload: Record<string, unknown>): TqTaskRef | null => {
-  const id = payload['task_id']
-  const number = payload['task_number']
-  return typeof id === 'string' && typeof number === 'number'
-    ? { id, number }
-    : null
-}
-
 const buildMetadata = (
   alert: GrafanaAlert,
   task: TqTaskRef | null,
@@ -96,8 +86,9 @@ const buildMetadata = (
   event_payload: {
     fingerprint: alert.fingerprint,
     starts_at: alert.startsAt,
+    grafana_alert_key: buildGrafanaAlertKey(alert.labels),
     grafana_status: alert.status,
-    ...(task === null ? {} : { task_id: task.id, task_number: task.number }),
+    ...alertTaskRefPayload(task),
   },
 })
 
@@ -214,6 +205,7 @@ const dispatchAlert = (
   alert: GrafanaAlert,
 ): ResultAsync<DispatchOutcome, SlackApiError> => {
   const note = buildGrafanaAlertNotification(alert)
+  const alertKey = buildGrafanaAlertKey(alert.labels)
 
   return ctx.notifier
     .findMessageByMetadata(
@@ -226,13 +218,24 @@ const dispatchAlert = (
     .andThen((existing) => {
       const createOrReuseTask =
         existing === null
-          ? createAlertTask(ctx.tqClient, note.task, {
-              delivery_id: ctx.deliveryId,
-              event: ctx.eventName,
-              fingerprint: alert.fingerprint,
-              starts_at: alert.startsAt,
+          ? findOrCreateAlertTask(ctx.notifier, ctx.tqClient, {
+              eventType: 'grafana_alert',
+              // The fingerprint matches notifications without an alert key;
+              // removable once none is left in the searched history.
+              isSameAlert: (payload) =>
+                payload['grafana_alert_key'] === alertKey ||
+                payload['fingerprint'] === alert.fingerprint,
+              skipTasksSeenCompleted: true,
+              lookupFailureLog: 'grafana_alert_task_lookup_failed',
+              request: note.task,
+              extras: {
+                delivery_id: ctx.deliveryId,
+                event: ctx.eventName,
+                fingerprint: alert.fingerprint,
+                starts_at: alert.startsAt,
+              },
             })
-          : okAsync(readTaskRef(existing.eventPayload))
+          : okAsync(readAlertTaskRef(existing))
 
       return createOrReuseTask.andThen((task) => {
         const panelImageFileId = readPanelImageFileId(
@@ -305,45 +308,13 @@ const dispatchAlert = (
 const dispatchAlertWithLock = (
   ctx: DispatchContext,
   alert: GrafanaAlert,
-): ResultAsync<DispatchOutcome, SlackApiError> => {
-  const locks =
-    alertDispatchLocks.get(ctx.notifier) ?? new Map<string, Promise<void>>()
-  alertDispatchLocks.set(ctx.notifier, locks)
-
-  const key = JSON.stringify([alert.fingerprint, alert.startsAt])
-  const previous = locks.get(key) ?? Promise.resolve()
-  let release = () => {}
-  const lock = new Promise<void>((resolve) => {
-    release = resolve
-  })
-  locks.set(key, lock)
-
-  const finish = (): void => {
-    if (locks.get(key) === lock) {
-      locks.delete(key)
-      if (locks.size === 0) alertDispatchLocks.delete(ctx.notifier)
-    }
-    release()
-  }
-
-  const queuedDispatch: Promise<Result<DispatchOutcome, SlackApiError>> =
-    previous.then(async () => await dispatchAlert(ctx, alert))
-
-  return ResultAsync.fromPromise(
-    queuedDispatch,
-    (caughtErr) =>
-      new SlackApiError('failed to dispatch Grafana alert', caughtErr),
+): ResultAsync<DispatchOutcome, SlackApiError> =>
+  withAlertLock(
+    ctx.notifier,
+    ['grafana', buildGrafanaAlertKey(alert.labels)],
+    'failed to dispatch Grafana alert',
+    () => dispatchAlert(ctx, alert),
   )
-    .andThen((result) => result)
-    .map((outcome) => {
-      finish()
-      return outcome
-    })
-    .mapErr((error) => {
-      finish()
-      return error
-    })
-}
 
 export const dispatch = (
   ctx: DispatchContext,

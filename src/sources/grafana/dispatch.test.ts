@@ -7,6 +7,7 @@ import {
   type TqTaskStatusInfo,
 } from '#plugins/tq/alert-task'
 import {
+  createSlackHistory,
   type DecodedSlackMessageContent,
   expectedTqOriginalContentSnapshot,
   normalizeTqOriginalContentSnapshot,
@@ -18,6 +19,7 @@ import {
   type SlackMessageRef,
   type SlackNotifier,
 } from '#slack'
+import { buildGrafanaAlertKey } from '#sources/grafana/alert-key'
 import type { DispatchContext } from '#sources/grafana/dispatch'
 import { dispatch } from '#sources/grafana/dispatch'
 import { GrafanaPanelImageError } from '#sources/grafana/panel-image'
@@ -141,6 +143,7 @@ const observeDispatch = <TOutcome, TObservations extends DispatchObservations>(
 
 const expectedTodoGrafanaContent = (options: {
   alertName: string
+  labels?: Record<string, string>
   fingerprint: string
   startsAt: string
   summary?: string
@@ -203,6 +206,9 @@ const expectedTodoGrafanaContent = (options: {
       event_payload: {
         fingerprint: options.fingerprint,
         starts_at: options.startsAt,
+        grafana_alert_key: buildGrafanaAlertKey(
+          options.labels ?? { alertname: options.alertName },
+        ),
         grafana_status: 'firing',
         ...(task === null
           ? {}
@@ -297,6 +303,63 @@ const expectedAlertContent = (
     summary: 'Queue is growing',
     ...options,
     ...(imageFileId === undefined ? {} : { imageFileId }),
+  })
+
+const SECOND_TASK_REF = {
+  id: '00000000-0000-4000-8000-000000000010',
+  number: 10,
+}
+
+const createTwoTaskTqClient = () => {
+  const tqClient = createTqClient(okAsync(SECOND_TASK_REF))
+  tqClient.createTask.mockReturnValueOnce(okAsync(TQ_TASK_REF))
+  return tqClient
+}
+
+const createNotifierWithHistory = () => {
+  const notifier = createNotifier()
+  const history = createSlackHistory()
+  notifier.postMessage.mockImplementation(history.postMessage)
+  notifier.findMessageByMetadata.mockImplementation(
+    history.findMessageByMetadata,
+  )
+  notifier.findMessagesByMetadata.mockImplementation(
+    history.findMessagesByMetadata,
+  )
+  return notifier
+}
+
+const seedEarlierIncident = (
+  notifier: ReturnType<typeof createNotifier>,
+  extraPayloads: Record<string, unknown>[] = [{}],
+) => {
+  const messages = extraPayloads.map((extraPayload) => ({
+    ref: { channel: 'C9', ts: 'existing-ts' },
+    eventPayload: {
+      fingerprint: 'fp-queue',
+      starts_at: INCIDENT_START,
+      task_id: TQ_TASK_REF.id,
+      task_number: TQ_TASK_REF.number,
+      ...extraPayload,
+    },
+  }))
+  notifier.findMessagesByMetadata.mockImplementation((_eventType, matcher) =>
+    okAsync(messages.filter((message) => matcher(message.eventPayload))),
+  )
+}
+
+const expectedPodAlertContent = (
+  labels: Record<string, string>,
+  fingerprint: string,
+  task: typeof TQ_TASK_REF,
+) =>
+  expectedTodoGrafanaContent({
+    alertName: 'Grafana alert',
+    summary: 'Queue is growing',
+    labels,
+    fingerprint,
+    startsAt: INCIDENT_START,
+    task,
   })
 
 describe('dispatch', () => {
@@ -887,33 +950,19 @@ describe('dispatch', () => {
     })
   })
 
-  it('creates a new task and message for a later incident with the same fingerprint', async () => {
+  it('reuses the open task for a later incident of the same alert', async () => {
     const notifier = createNotifier()
-    const earlierIncident = {
-      ref: { channel: 'C9', ts: 'existing-ts' },
-      eventPayload: {
-        fingerprint: 'fp-queue',
-        starts_at: INCIDENT_START,
-        task_id: TQ_TASK_REF.id,
-        task_number: TQ_TASK_REF.number,
-      },
-    }
-    notifier.findMessageByMetadata.mockImplementation((_eventType, matcher) =>
-      matcher(earlierIncident.eventPayload)
-        ? okAsync(earlierIncident)
-        : okAsync(null),
-    )
+    seedEarlierIncident(notifier)
     const tqClient = createTqClient()
-    const nextIncidentStart = '2026-01-02T00:00:00Z'
+    const startsAt = '2026-01-02T00:00:00Z'
     const outcome = await dispatchOutcome(createContext(notifier, tqClient), {
-      alerts: [{ ...ALERT, startsAt: nextIncidentStart }],
+      alerts: [{ ...ALERT, startsAt }],
     })
 
     expect(
       observeDispatch(outcome, {
-        matcherCalls: matcherCalls(
-          notifier.findMessageByMetadata.mock.calls,
-          nextIncidentStart,
+        searchCalls: notifier.findMessagesByMetadata.mock.calls.map(
+          ([eventType, , options]) => [eventType, options],
         ),
         taskCalls: tqClient.createTask.mock.calls,
         postCalls: notifier.postMessage.mock.calls,
@@ -921,54 +970,195 @@ describe('dispatch', () => {
       }),
     ).toEqual({
       outcome: 'notified',
-      matcherCalls: [
-        [
-          'grafana_alert',
-          true,
-          false,
-          false,
-          {
-            oldest: '1767225600',
-            latest: '1767398400',
-            maxPages: 5,
-          },
-        ],
-      ],
-      taskCalls: [
-        [
-          {
-            title: 'Queue is growing',
-            description: [
-              '## なぜやるか',
-              '',
-              'Queue is growing',
-              '',
-              '- 開始: 2026-01-02 09:00 JST',
-              '',
-              '## やること',
-              '',
-              'グラフで状況を確かめ、原因を取り除く。',
-              '',
-              '## 完了条件',
-              '',
-              '- [ ] アラートが resolved になる',
-            ].join('\n'),
-            context: 'personal',
-            labels: ['alert/grafana'],
-          },
-        ],
-      ],
+      searchCalls: [['grafana_alert', undefined]],
+      taskCalls: [],
       postCalls: [
         [
           expectedTodoGrafanaContent({
             alertName: 'Queue depth',
             fingerprint: 'fp-queue',
-            startsAt: nextIncidentStart,
+            startsAt,
             summary: 'Queue is growing',
           }),
         ],
       ],
       updateCalls: [],
+    })
+  })
+
+  it.each([
+    {
+      earlier: 'is completed',
+      payloads: [{ tq_task_status: 'completed' }],
+    },
+    {
+      earlier: 'is completed despite a newer todo notification',
+      payloads: [{ tq_task_status: 'todo' }, { tq_task_status: 'completed' }],
+    },
+  ])(
+    'creates a new task when the task of the earlier incident $earlier',
+    async ({ payloads }) => {
+      const notifier = createNotifier()
+      seedEarlierIncident(notifier, payloads)
+      const tqClient = createTqClient(okAsync(SECOND_TASK_REF))
+      const startsAt = '2026-01-02T00:00:00Z'
+      const outcome = await dispatchOutcome(createContext(notifier, tqClient), {
+        alerts: [{ ...ALERT, startsAt }],
+      })
+
+      expect(
+        observeDispatch(outcome, {
+          postCalls: notifier.postMessage.mock.calls,
+        }),
+      ).toEqual({
+        outcome: 'notified',
+        postCalls: [
+          [
+            expectedTodoGrafanaContent({
+              alertName: 'Queue depth',
+              fingerprint: 'fp-queue',
+              startsAt,
+              summary: 'Queue is growing',
+              task: SECOND_TASK_REF,
+            }),
+          ],
+        ],
+      })
+    },
+  )
+
+  it('reuses the open task for a resolved alert without a matching notification', async () => {
+    const notifier = createNotifier()
+    seedEarlierIncident(notifier)
+    const tqClient = createTqClient()
+    const startsAt = '2026-01-02T00:00:00Z'
+    const outcome = await dispatchOutcome(createContext(notifier, tqClient), {
+      alerts: [{ ...ALERT, status: 'resolved', startsAt }],
+    })
+
+    expect(
+      observeDispatch(outcome, {
+        taskCalls: tqClient.createTask.mock.calls,
+        postCalls: notifier.postMessage.mock.calls,
+      }),
+    ).toEqual({
+      outcome: 'notified',
+      taskCalls: [],
+      postCalls: [
+        [
+          expectedFoldedGrafanaContent({
+            alertName: 'Queue depth',
+            fingerprint: 'fp-queue',
+            startsAt,
+            summary: 'Queue is growing',
+          }),
+        ],
+      ],
+    })
+  })
+
+  it('creates a task and posts when the reusable task lookup fails', async () => {
+    const notifier = createNotifier()
+    notifier.findMessagesByMetadata.mockReturnValue(
+      errAsync(new SlackApiError('history unavailable')),
+    )
+    const outcome = await dispatchOutcome(createContext(notifier), {
+      alerts: [ALERT],
+    })
+
+    expect(
+      observeDispatch(outcome, { postCalls: notifier.postMessage.mock.calls }),
+    ).toEqual({ outcome: 'notified', postCalls: [[expectedAlertContent()]] })
+  })
+
+  it.each([
+    {
+      change: 'a replaced Deployment pod',
+      first: { pod: 'web-7d9f8b6c5d-x2x4z' },
+      second: { pod: 'web-5c6b7f8d9-qwk7m' },
+      secondTask: TQ_TASK_REF,
+    },
+    {
+      change: 'another DaemonSet pod',
+      first: { pod: 'agent-b7k2m' },
+      second: { pod: 'agent-x9z4q' },
+      secondTask: TQ_TASK_REF,
+    },
+    {
+      change: 'a later CronJob pod',
+      first: { pod: 'report-29012345-hj6tp' },
+      second: { pod: 'report-29013785-n8w2c' },
+      secondTask: TQ_TASK_REF,
+    },
+    {
+      change: 'another StatefulSet ordinal',
+      first: { pod: 'db-0' },
+      second: { pod: 'db-1' },
+      secondTask: SECOND_TASK_REF,
+    },
+    {
+      change: 'another workload',
+      first: { pod: 'web-7d9f8b6c5d-x2x4z' },
+      second: { pod: 'worker-7d9f8b6c5d-x2x4z' },
+      secondTask: SECOND_TASK_REF,
+    },
+    {
+      change: 'another namespace',
+      first: { namespace: 'alpha', pod: 'web-7d9f8b6c5d-x2x4z' },
+      second: { namespace: 'beta', pod: 'web-7d9f8b6c5d-x2x4z' },
+      secondTask: SECOND_TASK_REF,
+    },
+    {
+      change: 'another container',
+      first: { container: 'app', pod: 'web-7d9f8b6c5d-x2x4z' },
+      second: { container: 'proxy', pod: 'web-7d9f8b6c5d-x2x4z' },
+      secondTask: SECOND_TASK_REF,
+    },
+  ])(
+    'assigns task $secondTask.number to an alert from $change',
+    async ({ first, second, secondTask }) => {
+      const notifier = createNotifierWithHistory()
+      const ctx = createContext(notifier, createTwoTaskTqClient())
+      const firstOutcome = await dispatchOutcome(ctx, {
+        alerts: [{ ...ALERT, labels: first, fingerprint: 'fp-first' }],
+      })
+      const secondOutcome = await dispatchOutcome(ctx, {
+        alerts: [{ ...ALERT, labels: second, fingerprint: 'fp-second' }],
+      })
+
+      expect(
+        observeDispatch([firstOutcome, secondOutcome], {
+          postCalls: notifier.postMessage.mock.calls,
+        }),
+      ).toEqual({
+        outcome: ['notified', 'notified'],
+        postCalls: [
+          [expectedPodAlertContent(first, 'fp-first', TQ_TASK_REF)],
+          [expectedPodAlertContent(second, 'fp-second', secondTask)],
+        ],
+      })
+    },
+  )
+
+  it('creates one task for simultaneous alerts from two pods', async () => {
+    const notifier = createNotifierWithHistory()
+    const ctx = createContext(notifier, createTwoTaskTqClient())
+    const pods = ['web-7d9f8b6c5d-x2x4z', 'web-7d9f8b6c5d-qwk7m']
+    const outcomes = await Promise.all(
+      pods.map((pod) =>
+        dispatchOutcome(ctx, {
+          alerts: [{ ...ALERT, labels: { pod }, fingerprint: pod }],
+        }),
+      ),
+    )
+
+    expect(
+      observeDispatch(outcomes, { postCalls: notifier.postMessage.mock.calls }),
+    ).toEqual({
+      outcome: ['notified', 'notified'],
+      postCalls: pods.map((pod) => [
+        expectedPodAlertContent({ pod }, pod, TQ_TASK_REF),
+      ]),
     })
   })
 
@@ -1301,6 +1491,7 @@ describe('dispatch', () => {
             alertName: 'Grafana alert',
             fingerprint: 'fp-first',
             startsAt: INCIDENT_START,
+            labels: {},
           }),
         ],
         [
@@ -1308,6 +1499,7 @@ describe('dispatch', () => {
             alertName: 'Grafana alert',
             fingerprint: 'fp-second',
             startsAt: INCIDENT_START,
+            labels: {},
           }),
         ],
       ],
