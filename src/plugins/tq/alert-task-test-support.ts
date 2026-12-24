@@ -55,8 +55,13 @@ export const normalizeTqOriginalContentSnapshot = (
   }
 }
 
-/** Slack history fake: posted messages become searchable, newest first. */
-export const createSlackHistory = (): Pick<
+/**
+ * Slack history fake: posted messages become searchable, newest first. Only the
+ * latest `searchLimit` messages are searched.
+ */
+export const createSlackHistory = (
+  searchLimit = Infinity,
+): Pick<
   SlackNotifier,
   | 'postMessage'
   | 'updateMessage'
@@ -73,13 +78,15 @@ export const createSlackHistory = (): Pick<
     eventType: string | readonly string[],
     matcher: (payload: Record<string, unknown>) => boolean,
   ) =>
-    messages.filter(
-      (message) =>
-        (typeof eventType === 'string'
-          ? eventType === message.eventType
-          : eventType.includes(message.eventType)) &&
-        matcher(message.eventPayload),
-    )
+    messages
+      .slice(0, searchLimit)
+      .filter(
+        (message) =>
+          (typeof eventType === 'string'
+            ? eventType === message.eventType
+            : eventType.includes(message.eventType)) &&
+          matcher(message.eventPayload),
+      )
 
   return {
     postMessage: (content) => {

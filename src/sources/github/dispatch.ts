@@ -14,13 +14,14 @@ import { logger } from '#logger'
 import { setSourceAlertResolved } from '#plugins/tq/alert-source-appearance'
 import { addTqTaskStatus } from '#plugins/tq/alert-task'
 import {
+  type AlertTaskRef,
   alertTaskRefPayload,
   findOrCreateAlertTask,
   githubAlertLockKey,
   withAlertLock,
 } from '#plugins/tq/alert-task-reuse'
 import { isSourceResolved } from '#plugins/tq/alert-task-snapshot'
-import { type TqClient, type TqTaskRef } from '#plugins/tq/tq-client'
+import { type TqClient } from '#plugins/tq/tq-client'
 import {
   SlackApiError,
   type SlackMessageContent,
@@ -71,7 +72,7 @@ const createWorkflowRunAlertMetadata = (
   input: Pick<WorkflowRunInput, 'repo' | 'workflowId' | 'runId'> & {
     branch: string
   },
-  task: TqTaskRef | null,
+  task: AlertTaskRef | null,
 ): SlackMessageMetadata => ({
   event_type: 'alert_task',
   event_payload: {

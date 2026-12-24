@@ -187,6 +187,7 @@ When a notification is folded as resolved, its Slack metadata records the recove
 
 Every hour, the process groups the most recent 1,000 Slack channel messages by tq task and completes a task with `statusReason: completed` when all of the following are true:
 
+- The notification the task was created for is among the searched messages. Its metadata is marked, unlike that of notifications reusing the task. It is the oldest one, so no notification of the task is out of the search range.
 - Every notification of the task is resolved, and the latest recorded recovery time is at least seven days old. A task without a recorded recovery time stays open.
 - The task is not already marked complete.
 - If the task was reopened, its alert has fired again since.

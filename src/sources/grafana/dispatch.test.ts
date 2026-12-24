@@ -154,6 +154,7 @@ const expectedTodoGrafanaContent = (options: {
   imageFileId?: string
   panelId?: string
   panelURL?: string
+  reused?: boolean
 }) => {
   const task = options.task === undefined ? TQ_TASK_REF : options.task
 
@@ -218,6 +219,7 @@ const expectedTodoGrafanaContent = (options: {
           : {
               task_id: task.id,
               task_number: task.number,
+              ...(options.reused === true ? {} : { tq_task_created: true }),
               tq_task_status: 'todo',
               tq_task_status_reason: 'none',
             }),
@@ -257,6 +259,7 @@ const expectedFoldedGrafanaContent = (options: {
   summary?: string
   task?: typeof TQ_TASK_REF | null
   panelURL?: string
+  reused?: boolean
 }) => {
   const original = expectedTodoGrafanaContent(options)
   const title = `*~${options.alertName}~*`
@@ -298,7 +301,7 @@ const expectedFoldedGrafanaContent = (options: {
 
 const expectedAlertContent = (
   imageFileId?: string,
-  options: { panelId?: string; panelURL?: string } = {},
+  options: { panelId?: string; panelURL?: string; reused?: boolean } = {},
 ) =>
   expectedTodoGrafanaContent({
     alertName: 'Queue depth',
@@ -356,6 +359,7 @@ const expectedPodAlertContent = (
   labels: Record<string, string>,
   fingerprint: string,
   task: typeof TQ_TASK_REF,
+  reused = false,
 ) =>
   expectedTodoGrafanaContent({
     alertName: 'Grafana alert',
@@ -364,6 +368,7 @@ const expectedPodAlertContent = (
     fingerprint,
     startsAt: INCIDENT_START,
     task,
+    reused,
   })
 
 describe('dispatch', () => {
@@ -837,6 +842,7 @@ describe('dispatch', () => {
           task_id: TQ_TASK_REF.id,
           task_number: TQ_TASK_REF.number,
           panel_image_file_id: 'FEXISTING',
+          tq_task_created: true,
         },
       }),
     )
@@ -892,6 +898,7 @@ describe('dispatch', () => {
           task_id: TQ_TASK_REF.id,
           task_number: TQ_TASK_REF.number,
           panel_image_file_id: 'FEXISTING',
+          tq_task_created: true,
         },
       }),
     )
@@ -983,6 +990,7 @@ describe('dispatch', () => {
             fingerprint: 'fp-queue',
             startsAt,
             summary: 'Queue is growing',
+            reused: true,
           }),
         ],
       ],
@@ -1055,6 +1063,7 @@ describe('dispatch', () => {
             fingerprint: 'fp-queue',
             startsAt,
             summary: 'Queue is growing',
+            reused: true,
           }),
         ],
       ],
@@ -1138,7 +1147,14 @@ describe('dispatch', () => {
         outcome: ['notified', 'notified'],
         postCalls: [
           [expectedPodAlertContent(first, 'fp-first', TQ_TASK_REF)],
-          [expectedPodAlertContent(second, 'fp-second', secondTask)],
+          [
+            expectedPodAlertContent(
+              second,
+              'fp-second',
+              secondTask,
+              secondTask === TQ_TASK_REF,
+            ),
+          ],
         ],
       })
     },
@@ -1160,8 +1176,8 @@ describe('dispatch', () => {
       observeDispatch(outcomes, { postCalls: notifier.postMessage.mock.calls }),
     ).toEqual({
       outcome: ['notified', 'notified'],
-      postCalls: pods.map((pod) => [
-        expectedPodAlertContent({ pod }, pod, TQ_TASK_REF),
+      postCalls: pods.map((pod, index) => [
+        expectedPodAlertContent({ pod }, pod, TQ_TASK_REF, index > 0),
       ]),
     })
   })

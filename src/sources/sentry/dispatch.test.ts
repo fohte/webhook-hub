@@ -231,6 +231,17 @@ const expectedTodoSentryContent = {
   },
 }
 
+const expectedCreatedSentryContent = {
+  ...expectedTodoSentryContent,
+  metadata: {
+    event_type: 'alert_task',
+    event_payload: {
+      ...expectedTodoSentryContent.metadata.event_payload,
+      tq_task_created: true,
+    },
+  },
+}
+
 describe('dispatch', () => {
   it('posts a triggered event_alert and returns notified', async () => {
     const notifier = createNotifier()
@@ -263,6 +274,7 @@ describe('dispatch', () => {
                 sentry_issue_id: SENTRY_ISSUE_ID,
                 tq_task_status: 'todo',
                 tq_task_status_reason: 'none',
+                tq_task_created: true,
               },
             },
           },
@@ -445,6 +457,7 @@ describe('dispatch', () => {
             sentry_issue_id: SENTRY_ISSUE_ID,
             tq_task_status: 'todo',
             tq_task_status_reason: 'none',
+            tq_task_created: true,
           },
         },
       ],
@@ -453,20 +466,27 @@ describe('dispatch', () => {
   })
 
   it.each([
-    { state: 'open', statuses: ['todo'], taskCalls: [] },
+    {
+      state: 'open',
+      statuses: ['todo'],
+      taskCalls: [],
+      posted: expectedTodoSentryContent,
+    },
     {
       state: 'completed',
       statuses: ['completed'],
       taskCalls: [[expectedTaskRequest]],
+      posted: expectedCreatedSentryContent,
     },
     {
       state: 'completed despite a newer todo notification',
       statuses: ['todo', 'completed'],
       taskCalls: [[expectedTaskRequest]],
+      posted: expectedCreatedSentryContent,
     },
   ])(
     'handles a repeated alert whose earlier task is $state',
-    async ({ statuses, taskCalls }) => {
+    async ({ statuses, taskCalls, posted }) => {
       const notifier = createNotifier()
       const tqClient = createTqClient()
       // The task number is readable only from the message text.
@@ -501,7 +521,7 @@ describe('dispatch', () => {
       ).toEqual({
         outcome: 'notified',
         taskCalls,
-        postMessageCalls: [[expectedTodoSentryContent]],
+        postMessageCalls: [[posted]],
       })
     },
   )
@@ -532,7 +552,7 @@ describe('dispatch', () => {
       outcome: ['notified', 'notified'],
       taskCalls: [[expectedTaskRequest]],
       postMessageCalls: [
-        [expectedTodoSentryContent],
+        [expectedCreatedSentryContent],
         [expectedTodoSentryContent],
       ],
     })
@@ -559,7 +579,7 @@ describe('dispatch', () => {
     ).toEqual({
       outcome: 'notified',
       taskCalls: [[expectedTaskRequest]],
-      postMessageCalls: [[expectedTodoSentryContent]],
+      postMessageCalls: [[expectedCreatedSentryContent]],
     })
   })
 

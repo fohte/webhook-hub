@@ -31,9 +31,9 @@ const comment = (firedAt: string, resolvedAt: string): string =>
     `- 回復: ${resolvedAt}`,
   ].join('\n')
 
-const setup = () => {
+const setup = (searchLimit?: number) => {
   const notifier: SlackNotifier = {
-    ...createSlackHistory(),
+    ...createSlackHistory(searchLimit),
     uploadImage: () => okAsync('FIMAGE'),
   }
   let created = 0
@@ -66,21 +66,23 @@ const setup = () => {
     status: 'firing' | 'resolved',
     name = 'Queue depth',
     endsAt = new Date().toISOString(),
+    pod?: string,
   ): Promise<void> => {
     const now = new Date().toISOString()
+    const fingerprint = `fp-${name}-${pod ?? ''}`
     const result = await dispatchGrafana(context, {
       alerts: [
         {
           status,
-          labels: { alertname: name },
+          labels: { alertname: name, ...(pod === undefined ? {} : { pod }) },
           annotations: {},
-          fingerprint: `fp-${name}`,
-          startsAt: status === 'firing' ? now : startedAt.get(name),
+          fingerprint,
+          startsAt: status === 'firing' ? now : startedAt.get(fingerprint),
           ...(status === 'resolved' ? { endsAt } : {}),
         },
       ],
     })
-    if (status === 'firing') startedAt.set(name, now)
+    if (status === 'firing') startedAt.set(fingerprint, now)
     result._unsafeUnwrap()
   }
   const startedAt = new Map<string, string>()
@@ -214,6 +216,19 @@ describe('startAlertTaskCloser', () => {
     await grafana('resolved')
     await advance(HOUR)
     await grafana('firing')
+
+    await advance(8 * DAY)
+
+    expect(closed()).toEqual({ completed: [], comments: [] })
+  })
+
+  it('keeps a task whose firing notification is older than the searched history', async () => {
+    const { grafana, notifier, closed } = setup(2)
+    const [oldPod, newPod] = ['example-worker-bcdfg', 'example-worker-hjklm']
+    await grafana('firing', 'Queue depth', undefined, oldPod)
+    await grafana('firing', 'Queue depth', undefined, newPod)
+    await grafana('resolved', 'Queue depth', undefined, newPod)
+    await notifier.postMessage({ text: 'Unrelated message' })
 
     await advance(8 * DAY)
 
@@ -369,6 +384,7 @@ describe('startAlertTaskCloser', () => {
         event_type: 'alert_task',
         event_payload: {
           task_id: 'task-ci',
+          tq_task_created: true,
           github_repo: 'sample-org/ci-app',
           github_workflow_id: 73,
           github_branch: 'main',
@@ -396,7 +412,11 @@ describe('startAlertTaskCloser', () => {
       text: 'Example alert',
       metadata: {
         event_type: 'grafana_alert',
-        event_payload: { task_id: 'task-old', grafana_status: 'resolved' },
+        event_payload: {
+          task_id: 'task-old',
+          tq_task_created: true,
+          grafana_status: 'resolved',
+        },
       },
     })
 

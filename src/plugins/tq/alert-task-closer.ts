@@ -13,6 +13,7 @@ import {
   isSourceResolved,
   SOURCE_RESOLVED_AT_KEY,
   TQ_REOPENED_AT_KEY,
+  TQ_TASK_CREATED_KEY,
 } from '#plugins/tq/alert-task-snapshot'
 import type { TqTaskCloser } from '#plugins/tq/tq-client'
 import type { SlackApiError, SlackMessageMatch, SlackNotifier } from '#slack'
@@ -64,6 +65,12 @@ const readFiredAt = ({ eventPayload, ref }: SlackMessageMatch): string => {
 /** Returns null unless the task of these notifications is due to be closed. */
 const readClosure = (messages: SlackMessageMatch[]): Closure | null => {
   const payloads = messages.map((message) => message.eventPayload)
+  // Only the latest messages are searched, and a firing notification keeps its
+  // place among them. The one the task was created for is the oldest, so seeing
+  // it means no notification of the task is out of sight.
+  if (!payloads.some((payload) => payload[TQ_TASK_CREATED_KEY] === true)) {
+    return null
+  }
   if (
     payloads.some(
       (payload) =>

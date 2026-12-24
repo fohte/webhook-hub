@@ -11,6 +11,7 @@ import { logger } from '#logger'
 import { setSourceAlertResolved } from '#plugins/tq/alert-source-appearance'
 import { addTqTaskStatus, readTqTaskStatusState } from '#plugins/tq/alert-task'
 import {
+  type AlertTaskRef,
   alertTaskRefPayload,
   findOrCreateAlertTask,
   grafanaAlertLockKey,
@@ -20,8 +21,9 @@ import {
 import {
   SOURCE_RESOLVED_AT_KEY,
   TQ_REOPENED_AT_KEY,
+  TQ_TASK_CREATED_KEY,
 } from '#plugins/tq/alert-task-snapshot'
-import { type TqClient, type TqTaskRef } from '#plugins/tq/tq-client'
+import { type TqClient } from '#plugins/tq/tq-client'
 import {
   SlackApiError,
   type SlackHistorySearchOptions,
@@ -83,19 +85,20 @@ const extractAlerts = (payload: unknown): GrafanaAlert[] => {
   return payload['alerts'].filter(isGrafanaAlert)
 }
 
-// Metadata is rebuilt on every delivery, so recorded times are carried over.
-const carriedTimes = (
+// Metadata is rebuilt on every delivery, so recorded fields are carried over.
+const carriedFields = (
   alert: GrafanaAlert,
   previous: Record<string, unknown> | undefined,
-): Record<string, string> => {
+): Record<string, unknown> => {
   const keys = [
+    TQ_TASK_CREATED_KEY,
     TQ_REOPENED_AT_KEY,
     ...(alert.status === 'resolved' ? [SOURCE_RESOLVED_AT_KEY] : []),
   ]
   return Object.fromEntries(
     keys.flatMap((key) => {
       const value = previous?.[key]
-      return typeof value === 'string' ? [[key, value]] : []
+      return value === undefined ? [] : [[key, value]]
     }),
   )
 }
@@ -108,7 +111,7 @@ const readResolvedAt = (alert: GrafanaAlert): string =>
 
 const buildMetadata = (
   alert: GrafanaAlert,
-  task: TqTaskRef | null,
+  task: AlertTaskRef | null,
   previous: Record<string, unknown> | undefined,
 ): SlackMessageMetadata => ({
   event_type: 'grafana_alert',
@@ -118,7 +121,7 @@ const buildMetadata = (
     grafana_alert_key: buildGrafanaAlertKey(alert.labels),
     grafana_status: alert.status,
     ...alertTaskRefPayload(task),
-    ...carriedTimes(alert, previous),
+    ...carriedFields(alert, previous),
   },
 })
 

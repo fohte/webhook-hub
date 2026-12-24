@@ -184,6 +184,7 @@ const expectedWorkflowRunAlertPost = (options: {
   conclusion: 'failure' | 'cancelled'
   taskId: string
   taskNumber: number
+  reused?: boolean
 }): SlackMessageContent => {
   const state = options.conclusion === 'cancelled' ? 'cancelled' : 'failed'
   const header = `🚨 ${options.workflow} ${state}`
@@ -214,6 +215,7 @@ const expectedWorkflowRunAlertPost = (options: {
         task_number: options.taskNumber,
         tq_task_status: 'todo',
         tq_task_status_reason: 'none',
+        ...(options.reused === true ? {} : { tq_task_created: true }),
         github_repo: options.repo,
         github_workflow_id: options.workflowId,
         github_branch: options.branch,
@@ -664,6 +666,7 @@ describe('dispatch (workflow_run)', () => {
               conclusion,
               taskId: '33333333-3333-4333-8333-333333333333',
               taskNumber: 713,
+              reused: true,
             }),
           ],
         ],
@@ -775,6 +778,7 @@ sample-org/ci-app の main で CI Pipeline が失敗している。
             conclusion: 'failure',
             taskId: TQ_TASK_REF.id,
             taskNumber: TQ_TASK_REF.number,
+            reused: true,
           }),
         ],
       ],
@@ -936,6 +940,7 @@ fohte/example の main で CI が失敗している。
                 task_number: 42,
                 tq_task_status: 'todo',
                 tq_task_status_reason: 'none',
+                tq_task_created: true,
                 github_repo: 'fohte/example',
                 github_workflow_id: 101,
                 github_branch: 'main',

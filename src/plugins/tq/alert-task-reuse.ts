@@ -2,6 +2,7 @@ import { okAsync, type Result, ResultAsync } from 'neverthrow'
 
 import { logger } from '#logger'
 import { createAlertTask } from '#plugins/tq/alert-task'
+import { TQ_TASK_CREATED_KEY } from '#plugins/tq/alert-task-snapshot'
 import type { CreateTaskRequest } from '#plugins/tq/generated/tq-contract'
 import type { TqClient, TqTaskRef } from '#plugins/tq/tq-client'
 import {
@@ -169,11 +170,20 @@ export const readAlertTaskRef = (message: {
   return Number.isSafeInteger(number) && number > 0 ? { id, number } : null
 }
 
-/** The metadata fields `readAlertTaskRef` reads. */
+/** `created` is set on a task that no earlier notification has. */
+export type AlertTaskRef = TqTaskRef & { created?: true }
+
+/** The metadata fields that link a notification to its task. */
 export const alertTaskRefPayload = (
-  task: TqTaskRef | null,
+  task: AlertTaskRef | null,
 ): Record<string, unknown> =>
-  task === null ? {} : { task_id: task.id, task_number: task.number }
+  task === null
+    ? {}
+    : {
+        task_id: task.id,
+        task_number: task.number,
+        ...(task.created === true ? { [TQ_TASK_CREATED_KEY]: true } : {}),
+      }
 
 interface AlertTaskQuery {
   eventType: string
@@ -195,7 +205,7 @@ export const findOrCreateAlertTask = (
   notifier: SlackNotifier,
   tqClient: TqClient,
   query: AlertTaskQuery,
-): ResultAsync<TqTaskRef | null, never> =>
+): ResultAsync<AlertTaskRef | null, never> =>
   notifier
     .findMessagesByMetadata(query.eventType, query.isSameAlert, query.history)
     .map((messages) => {
@@ -225,6 +235,9 @@ export const findOrCreateAlertTask = (
     })
     .andThen((existingTask) =>
       existingTask === null
-        ? createAlertTask(tqClient, query.request, query.extras)
-        : okAsync(existingTask),
+        ? createAlertTask(tqClient, query.request, query.extras).map(
+            (task): AlertTaskRef | null =>
+              task === null ? null : { ...task, created: true },
+          )
+        : okAsync<AlertTaskRef>(existingTask),
     )
