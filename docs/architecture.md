@@ -14,10 +14,10 @@ sequenceDiagram
 
   SRC->>POD: POST /<source> (webhook payload + signature header)
   POD->>POD: verify signature, parse JSON
-  alt Sentry
+  alt Sentry or tq
     POD-->>SRC: 200 { ok: true }
     POD->>POD: schedule dispatch
-  else GitHub, Grafana, tq
+  else GitHub, Grafana
     POD->>POD: dispatch, filter
   end
   alt event matches a notification rule
@@ -32,6 +32,8 @@ sequenceDiagram
     SLACK-->>POD: ok
   end
   TQ->>POD: POST /tq (task.status_changed + signature)
+  POD->>POD: verify signature, parse JSON
+  POD-->>TQ: 200 { ok: true }
   POD->>POD: find alert notification by task ID
   alt alert notification found
     POD->>SLACK: chat.update status and metadata
@@ -45,9 +47,9 @@ sequenceDiagram
   else other email
     POD->>POD: ignore message
   end
-  alt Sentry
+  alt Sentry or tq
     POD->>POD: log and report dispatch result
-  else GitHub, Grafana, tq
+  else GitHub, Grafana, Mailpit
     POD-->>SRC: 200 with dispatch outcome
   end
 ```
@@ -59,9 +61,9 @@ Each registered `WebhookSource` (`src/webhook-source.ts`) is mounted at its own 
 1. `extractContext()` pulls source-specific delivery context from the request. Missing required headers return `400`; Grafana, tq, and Mailpit generate random request IDs instead of reading a delivery ID header.
 2. `verify()` checks the request's signature or Basic auth credentials. Failure returns `401`.
 3. The raw body is parsed as JSON. Parse failure returns `400`.
-4. Sentry returns `200` with `{ ok: true }` and schedules `dispatch()` to run after the response. Other sources run `dispatch()` before responding.
+4. Sentry and tq return `200` with `{ ok: true }` and schedule `dispatch()` to run after the response. Other sources run `dispatch()` before responding.
 5. If dispatch returns a notification, the Slack client posts it; otherwise processing is recorded as `filtered` or `ignored`.
-6. GitHub, Grafana, and tq return `200` with `{ ok: true, outcome }` on success or `{ ok: false, outcome: "error" }` when dispatch fails. Sentry's dispatch result is logged and reported to Sentry after its response. A shutdown waits up to five seconds for scheduled dispatches to finish and reports any remaining deliveries.
+6. GitHub, Grafana, and Mailpit return `200` with `{ ok: true, outcome }` on success or `{ ok: false, outcome: "error" }` when dispatch fails. The Sentry and tq dispatch results are logged, and failures are reported to Sentry, after the response. A shutdown waits up to five seconds for scheduled dispatches to finish and reports any remaining deliveries.
 
 ### GitHub (`POST /github`)
 
@@ -79,7 +81,7 @@ Firing notifications show the alert name, summary, available Panel link, and any
 
 ### tq (`POST /tq`)
 
-Header: `X-Tq-Signature-256` in `sha256=<hex>` form. The signature is an HMAC-SHA256 of the raw body against `TQ_WEBHOOK_SECRET`, compared with `timingSafeEqual` (`src/sources/tq-status/verify.ts`). `task.status_changed` updates every matching CI, Sentry, or Grafana notification by its tq task ID. The lookup searches the most recent 1,000 Slack channel messages; events without a matching alert notification in that history are ignored.
+Header: `X-Tq-Signature-256` in `sha256=<hex>` form. The signature is an HMAC-SHA256 of the raw body against `TQ_WEBHOOK_SECRET`, compared with `timingSafeEqual` (`src/sources/tq-status/verify.ts`). `task.status_changed` updates every matching CI, Sentry, or Grafana notification by its tq task ID. The lookup searches the most recent 1,000 Slack channel messages; events without a matching alert notification in that history are ignored. Updates run after the response and are not ordered, so status changes to the same task in quick succession can leave an older status in Slack until the task's next change.
 
 ### Mailpit (`POST /mailpit`)
 
