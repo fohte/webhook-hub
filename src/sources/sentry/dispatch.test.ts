@@ -14,7 +14,7 @@ vi.mock('@fohte/service-kit/observability', () => ({
   captureWithFingerprint: vi.fn(),
 }))
 
-// Recovery times are recorded in metadata.
+// Freeze the clock so recovery times recorded in metadata are deterministic.
 vi.useFakeTimers({ toFake: ['Date'] })
 
 const createNotifier = () => ({
@@ -623,6 +623,38 @@ describe('dispatch', () => {
         [olderMessageRef, setSourceAlertResolved(olderContent, true)],
       ],
     })
+  })
+
+  it('drops the recovery time of a notification too large to fold when unresolved', async () => {
+    const history = createSlackHistory()
+    const notifier = createNotifier()
+    notifier.findMessagesByMetadata.mockImplementation(
+      history.findMessagesByMetadata,
+    )
+    notifier.updateMessage.mockImplementation(history.updateMessage)
+    const content: SlackMessageContent = {
+      text: ISSUE_TITLE,
+      metadata: {
+        event_type: 'alert_task',
+        event_payload: {
+          sentry_issue_id: SENTRY_ISSUE_ID,
+          note: 'x'.repeat(4_000),
+        },
+      },
+    }
+    await history.postMessage(content)
+
+    for (const action of ['resolved', 'unresolved']) {
+      await dispatchOutcome(createContext(notifier), {
+        resource: 'issue',
+        payload: { action, data: { issue: { id: SENTRY_ISSUE_ID } } },
+      })
+    }
+
+    expect(notifier.updateMessage.mock.calls.map(([, sent]) => sent)).toEqual([
+      setSourceAlertResolved(content, true),
+      content,
+    ])
   })
 
   it('restores the matching Sentry notification when an issue is unresolved', async () => {

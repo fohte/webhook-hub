@@ -237,9 +237,22 @@ describe('createTqClient', () => {
       .mockResolvedValue(new Response(null, { status: 409 }))
     const client = createTqClient('http://tq.example.test:3001', fetchImpl)
 
-    const result = await client.completeTask(taskResponse.id)
+    const result = await client.completeTask(taskResponse.id).match(
+      () => ({ ok: true as const }),
+      (error) => ({
+        ok: false as const,
+        name: error.name,
+        message: error.message,
+        status: error.status,
+      }),
+    )
 
-    expect(result._unsafeUnwrapErr().status).toEqual(409)
+    expect(result).toEqual({
+      ok: false,
+      name: 'TqApiError',
+      message: 'TQ API returned HTTP 409',
+      status: 409,
+    })
   })
 
   it('returns an API error when task creation fails', async () => {

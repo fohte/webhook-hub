@@ -1392,12 +1392,22 @@ fohte/example の main で CI が失敗している。
       alertId: 'alert-after-success',
       runId: 501,
     })
+    // Too large to fold, so only the recovery time marks it as resolved.
+    const unfoldableResolvedAlert = workflowAlertContent({
+      alertId: 'alert-unfoldable',
+      runId: 398,
+      branch: 'generated-sync-target',
+    })
     const messages = [
       workflowAlertMessage(
         'alert-metadata-only',
         undefined,
         metadataOnlyAlert.metadata?.event_payload ?? {},
       ),
+      workflowAlertMessage('unfoldable-alert', unfoldableResolvedAlert, {
+        ...unfoldableResolvedAlert.metadata?.event_payload,
+        source_resolved_at: NOW,
+      }),
       workflowAlertMessage('first-alert', firstAlert),
       workflowAlertMessage('second-alert', secondAlert),
       workflowAlertMessage('folded-alert', alreadyFoldedAlert),

@@ -104,7 +104,10 @@ const setup = () => {
     result._unsafeUnwrap()
   }
 
-  const reopen = async (taskId: string): Promise<void> => {
+  const changeStatus = async (
+    taskId: string,
+    status: 'todo' | 'completed',
+  ): Promise<void> => {
     const result = await dispatchTqTaskStatusChanged(notifier, TQ_WEB_URL, {
       event: 'task.status_changed',
       occurredAt: new Date().toISOString(),
@@ -112,12 +115,17 @@ const setup = () => {
         id: taskId,
         number: 1,
         title: 'Example task',
-        status: 'todo',
-        statusReason: null,
+        status,
+        statusReason: status === 'completed' ? 'completed' : null,
       },
     })
     expect(result._unsafeUnwrap()).toEqual('notified')
   }
+
+  const linkedTaskIds = async () =>
+    (await notifier.findMessagesByMetadata('grafana_alert', () => true))
+      ._unsafeUnwrap()
+      .map((message) => message.eventPayload['task_id'])
 
   const closed = () => ({
     completed: completeTask.mock.calls,
@@ -132,7 +140,8 @@ const setup = () => {
     closer,
     grafana,
     sentry,
-    reopen,
+    changeStatus,
+    linkedTaskIds,
     closed,
   }
 }
@@ -212,7 +221,7 @@ describe('startAlertTaskCloser', () => {
   })
 
   it('creates a new task for an alert firing after the close', async () => {
-    const { grafana, createTask } = setup()
+    const { grafana, linkedTaskIds } = setup()
     await grafana('firing')
     await grafana('resolved')
     await advance(7 * DAY)
@@ -220,15 +229,17 @@ describe('startAlertTaskCloser', () => {
     // tq's webhook for the completion has not arrived yet.
     await grafana('firing')
 
-    expect(createTask.mock.calls.length).toEqual(2)
+    expect(await linkedTaskIds()).toEqual(['task-2', 'task-1'])
   })
 
   it('keeps a reopened task until its alert fires again', async () => {
-    const { grafana, reopen, completeTask } = setup()
+    const { grafana, changeStatus, completeTask } = setup()
     await grafana('firing')
     await grafana('resolved')
     await advance(7 * DAY)
-    await reopen('task-1')
+    await changeStatus('task-1', 'todo')
+    // A redelivered recovery is not a new firing.
+    await grafana('resolved')
 
     await advance(8 * DAY)
     const reopenedOnly = structuredClone(completeTask.mock.calls)
@@ -294,11 +305,104 @@ describe('startAlertTaskCloser', () => {
 
     await advance(7 * DAY)
 
-    const commented = addTaskComment.mock.calls.map(([taskId]) => taskId)
-    expect(withReports(commented)).toEqual({
-      calls: ['task-2'],
+    expect(withReports(addTaskComment.mock.calls)).toEqual({
+      calls: [
+        ['task-2', comment('2026-01-01 09:00 JST', '2026-01-01 09:00 JST')],
+      ],
       reported: [],
     })
+  })
+
+  it('reports a failed completion and retries it an hour later', async () => {
+    const { grafana, completeTask, closed } = setup()
+    const failure = new TqApiError('unavailable', undefined, 503)
+    completeTask.mockReturnValueOnce(errAsync(failure))
+    await grafana('firing')
+    await grafana('resolved')
+
+    await advance(7 * DAY)
+    const failed = structuredClone(closed())
+    await advance(HOUR)
+
+    expect(withReports(beforeAndAfter(failed, closed()))).toEqual({
+      calls: {
+        before: { completed: [['task-1']], comments: [] },
+        after: {
+          completed: [['task-1'], ['task-1']],
+          comments: [
+            ['task-1', comment('2026-01-01 09:00 JST', '2026-01-01 09:00 JST')],
+          ],
+        },
+      },
+      reported: [
+        [
+          failure,
+          'webhook-hub.tq-task-auto-close-failed',
+          { extras: { task_id: 'task-1' } },
+        ],
+      ],
+    })
+  })
+
+  it('records the first recovery time, or the delivery time without endsAt', async () => {
+    const { grafana, addTaskComment } = setup()
+    await grafana('firing', 'First')
+    await grafana('firing', 'Second')
+    await advance(HOUR / 2)
+    await grafana('resolved', 'First', '2026-01-01T00:20:00Z')
+    await grafana('resolved', 'First', '2026-01-01T00:40:00Z')
+    await grafana('resolved', 'Second', '0001-01-01T00:00:00Z')
+
+    await advance(8 * DAY)
+
+    expect(addTaskComment.mock.calls).toEqual([
+      ['task-2', comment('2026-01-01 09:00 JST', '2026-01-01 09:30 JST')],
+      ['task-1', comment('2026-01-01 09:00 JST', '2026-01-01 09:20 JST')],
+    ])
+  })
+
+  it('closes the task of a CI alert, dating its firing from the Slack post', async () => {
+    const { notifier, closed } = setup()
+    await notifier.postMessage({
+      text: 'CI failed',
+      metadata: {
+        event_type: 'alert_task',
+        event_payload: {
+          task_id: 'task-ci',
+          github_repo: 'sample-org/ci-app',
+          github_workflow_id: 73,
+          github_branch: 'main',
+          source_resolved_at: '2026-01-01T00:20:00.000Z',
+        },
+      },
+    })
+
+    await advance(8 * DAY)
+
+    expect(closed()).toEqual({
+      completed: [['task-ci']],
+      comments: [
+        ['task-ci', comment('2026-01-01 09:00 JST', '2026-01-01 09:20 JST')],
+      ],
+    })
+  })
+
+  it('leaves a task completed by hand or without a recovery time', async () => {
+    const { grafana, notifier, changeStatus, closed } = setup()
+    await grafana('firing')
+    await grafana('resolved')
+    await changeStatus('task-1', 'completed')
+    await notifier.postMessage({
+      text: 'Example alert',
+      metadata: {
+        event_type: 'grafana_alert',
+        event_payload: { task_id: 'task-old', grafana_status: 'resolved' },
+      },
+    })
+
+    await advance(8 * DAY)
+
+    expect(closed()).toEqual({ completed: [], comments: [] })
   })
 
   it('reports a failed comment and leaves the task closed', async () => {
