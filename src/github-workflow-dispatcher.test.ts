@@ -3,10 +3,8 @@ import { OctoStsError } from '@fohte/service-kit/octo-sts'
 import { errAsync, okAsync } from 'neverthrow'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import {
-  createGitHubWorkflowDispatcher,
-  GitHubWorkflowDispatchError,
-} from '#github-workflow-dispatcher'
+import { GitHubWorkflowDispatchError } from '#github-workflow-dispatch-error'
+import { createGitHubWorkflowDispatcher } from '#github-workflow-dispatcher'
 
 const createTokenCache = (token = 'ghs_example-token') => ({
   getToken: vi.fn<OctoStsTokenCache['getToken']>(() => okAsync(token)),

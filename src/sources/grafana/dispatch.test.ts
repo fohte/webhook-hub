@@ -11,11 +11,11 @@ import {
   expectedTqOriginalContentSnapshot,
   normalizeTqOriginalContentSnapshot,
 } from '#plugins/tq/alert-task-test-support'
-import { TqApiError, type TqClient } from '#plugins/tq/tq-client'
+import { TqApiError } from '#plugins/tq/tq-api-error'
+import type { TqClient } from '#plugins/tq/tq-client'
 import {
   SlackApiError,
   type SlackMessageContent,
-  type SlackMessageRef,
   type SlackNotifier,
 } from '#slack'
 import type { DispatchContext } from '#sources/grafana/dispatch'
@@ -26,6 +26,8 @@ import type { DispatchOutcome } from '#webhook-source'
 vi.mock('@fohte/service-kit/observability', () => ({
   captureWithFingerprint: vi.fn(),
 }))
+
+type SlackMessageRef = Parameters<SlackNotifier['updateMessage']>[0]
 
 const TQ_TASK_REF = {
   id: '00000000-0000-4000-8000-000000000009',

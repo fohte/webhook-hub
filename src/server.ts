@@ -6,6 +6,7 @@ import { Result } from 'neverthrow'
 
 import { logger } from '#logger'
 import type { SlackNotifier } from '#slack'
+import { WebhookDispatchError } from '#webhook-dispatch-error'
 import type {
   DispatchOutcome,
   SourceContext,
@@ -16,13 +17,6 @@ import type {
 export interface CreateAppDeps {
   sources: WebhookSourceRegistry
   notifier: SlackNotifier
-}
-
-export class WebhookDispatchError extends Error {
-  constructor(message: string, cause: unknown) {
-    super(message, { cause })
-    this.name = 'WebhookDispatchError'
-  }
 }
 
 const DISPATCH_ERROR_FINGERPRINT = 'webhook-hub.webhook-dispatch-failed'

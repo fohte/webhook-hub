@@ -1,7 +1,6 @@
 import { errAsync, okAsync, ResultAsync } from 'neverthrow'
 import type { ZodType } from 'zod'
 
-import { BoundaryError } from '#errors'
 import {
   type CreateTaskRequest,
   CreateTaskResponse,
@@ -9,8 +8,7 @@ import {
   GithubLinkLookupResponse,
   GithubLinkLookupTaskResponse,
 } from '#plugins/tq/generated/tq-contract'
-
-export class TqApiError extends BoundaryError {}
+import { TqApiError } from '#plugins/tq/tq-api-error'
 
 export type TqTaskRef = Pick<CreateTaskResponseType, 'id' | 'number'>
 

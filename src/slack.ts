@@ -14,7 +14,7 @@ export type {
   SlackMessageContent,
   SlackMessageMetadata,
 } from '#slack-message-content'
-export { buildPayload, isRecord, isSlackBlock } from '#slack-message-content'
+export { isRecord, isSlackBlock } from '#slack-message-content'
 
 export class SlackApiError extends Error {
   constructor(message: string, cause?: unknown) {
@@ -41,7 +41,7 @@ interface SlackImageUpload {
   altText: string
 }
 
-export interface SlackMessageRef {
+interface SlackMessageRef {
   channel: string
   ts: string
 }

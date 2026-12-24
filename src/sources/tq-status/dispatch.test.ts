@@ -12,10 +12,11 @@ import {
 import {
   SlackApiError,
   type SlackMessageContent,
-  type SlackMessageRef,
   type SlackNotifier,
 } from '#slack'
 import { dispatchTqTaskStatusChanged } from '#sources/tq-status/dispatch'
+
+type SlackMessageRef = Parameters<SlackNotifier['updateMessage']>[0]
 
 const TASK_ID = 'task-example-id'
 const TASK_NUMBER = 101
