@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { setSourceAlertResolved } from '#plugins/tq/alert-source-appearance'
 import {
@@ -6,6 +6,9 @@ import {
   normalizeTqOriginalContentSnapshot,
 } from '#plugins/tq/alert-task-test-support'
 import type { SlackMessageContent } from '#slack'
+
+const NOW = '2026-02-03T04:05:06.000Z'
+vi.useFakeTimers({ toFake: ['Date'], now: new Date(NOW) })
 
 const TASK_METADATA = {
   event_type: 'alert_task',
@@ -107,6 +110,7 @@ describe('setSourceAlertResolved', () => {
           event_type: 'alert_task',
           event_payload: {
             task_id: 'task-example-id',
+            source_resolved_at: NOW,
             tq_original_content_v1: expectedTqOriginalContentSnapshot(
               sourceContentWithTitle(title),
             ),
@@ -151,6 +155,7 @@ describe('setSourceAlertResolved', () => {
           event_type: 'alert_task',
           event_payload: {
             task_id: 'task-example-id',
+            source_resolved_at: NOW,
             tq_original_content_v1:
               expectedTqOriginalContentSnapshot(SOURCE_CONTENT),
           },
@@ -164,7 +169,19 @@ describe('setSourceAlertResolved', () => {
     ])
   })
 
-  it('leaves source content unchanged when its snapshot exceeds Slack metadata size', () => {
+  it('keeps the first recovery time when resolved again', () => {
+    const resolved = setSourceAlertResolved(
+      { ...SOURCE_CONTENT, metadata: TASK_METADATA },
+      true,
+      '2026-01-01T00:00:00Z',
+    )
+
+    expect(
+      setSourceAlertResolved(resolved, true, '2026-01-09T00:00:00Z'),
+    ).toEqual(resolved)
+  })
+
+  it('only records the recovery time when the snapshot exceeds Slack metadata size', () => {
     let state = 1
     const highEntropyText = Array.from({ length: 9000 }, () => {
       state = (state * 48_271) % 2_147_483_647
@@ -185,6 +202,26 @@ describe('setSourceAlertResolved', () => {
       metadata: TASK_METADATA,
     }
 
-    expect(setSourceAlertResolved(largeContent, true)).toEqual(largeContent)
+    const resolveThenUnresolve = (content: SlackMessageContent) => {
+      const resolved = setSourceAlertResolved(content, true)
+      return {
+        resolved,
+        unresolved: setSourceAlertResolved(resolved, false),
+      }
+    }
+
+    expect(resolveThenUnresolve(largeContent)).toEqual({
+      resolved: {
+        ...largeContent,
+        metadata: {
+          event_type: 'alert_task',
+          event_payload: {
+            task_id: 'task-example-id',
+            source_resolved_at: NOW,
+          },
+        },
+      },
+      unresolved: largeContent,
+    })
   })
 })

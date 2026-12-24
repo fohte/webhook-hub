@@ -37,7 +37,7 @@ export interface WorkflowRunInput {
   displayTitle: string
   commitMessage: string
   actor: string | null
-  triggeringActor: string
+  triggeringActor: string | null
 }
 
 export interface WorkflowRunNotification {
@@ -53,30 +53,48 @@ export interface WorkflowRunNotificationDeps {
   tqClient: Pick<TqClient, 'findTaskByGithubUrl'>
 }
 
-const getActorLogin = (actor: { login: string } | null): string | null =>
-  actor?.login ?? null
+const getActorLogin = (
+  actor: { login: string } | null | undefined,
+): string | null => actor?.login ?? null
+
+const firstLine = (text: string): string => text.split('\n')[0] ?? ''
+
+// `@octokit/webhooks-types` declares these as always present, but GitHub can
+// send them as null or leave them out.
+type WorkflowRun = Omit<
+  WorkflowRunCompletedEvent['workflow_run'],
+  'name' | 'display_title' | 'triggering_actor'
+> & {
+  name?: string | null
+  display_title?: string
+  triggering_actor?: { login: string } | null
+}
 
 export const extractWorkflowRunInput = (
   payload: WorkflowRunCompletedEvent,
-): WorkflowRunInput => ({
-  repo: payload.repository.full_name,
-  repoOwner: payload.repository.owner.login,
-  repoName: payload.repository.name,
-  headRepo: payload.workflow_run.head_repository.full_name,
-  workflow: payload.workflow_run.name,
-  branch: payload.workflow_run.head_branch,
-  defaultBranch: payload.repository.default_branch,
-  workflowId: payload.workflow_run.workflow_id,
-  conclusion: payload.workflow_run.conclusion,
-  sha: payload.workflow_run.head_sha,
-  runId: payload.workflow_run.id,
-  url: payload.workflow_run.html_url,
-  event: payload.workflow_run.event,
-  displayTitle: payload.workflow_run.display_title,
-  commitMessage: payload.workflow_run.head_commit.message,
-  actor: getActorLogin(payload.workflow_run.actor),
-  triggeringActor: payload.workflow_run.triggering_actor.login,
-})
+): WorkflowRunInput => {
+  const run: WorkflowRun = payload.workflow_run
+
+  return {
+    repo: payload.repository.full_name,
+    repoOwner: payload.repository.owner.login,
+    repoName: payload.repository.name,
+    headRepo: run.head_repository.full_name,
+    workflow: run.name ?? run.path,
+    branch: run.head_branch,
+    defaultBranch: payload.repository.default_branch,
+    workflowId: run.workflow_id,
+    conclusion: run.conclusion,
+    sha: run.head_sha,
+    runId: run.id,
+    url: run.html_url,
+    event: run.event,
+    displayTitle: run.display_title ?? firstLine(run.head_commit.message),
+    commitMessage: run.head_commit.message,
+    actor: getActorLogin(run.actor),
+    triggeringActor: getActorLogin(run.triggering_actor),
+  }
+}
 
 export const isEligibleWorkflowRun = (
   input: WorkflowRunInput,
@@ -145,7 +163,7 @@ const resolveWorkflowOrigin = (
       if (pullRequest !== null) {
         return { type: 'pull_request', pullRequest }
       }
-      return { type: 'text', value: input.commitMessage.split('\n')[0] ?? '' }
+      return { type: 'text', value: firstLine(input.commitMessage) }
     case 'schedule':
     case 'workflow_dispatch':
       return null
@@ -213,6 +231,10 @@ const buildTriggerLabels = (input: WorkflowRunInput): WorkflowTriggerLabels => {
     case 'schedule':
       return { slack: '定期実行', task: '定期実行' }
     case 'workflow_dispatch':
+      // `actor` is no substitute: on a re-run it can be a different user.
+      if (input.triggeringActor === null) {
+        return { slack: '手動実行', task: '手動実行' }
+      }
       return {
         slack: `\`@${escapeSlackMrkdwn(input.triggeringActor)}\` が手動実行`,
         task: `@${formatTaskDescriptionText(input.triggeringActor)} が手動実行`,

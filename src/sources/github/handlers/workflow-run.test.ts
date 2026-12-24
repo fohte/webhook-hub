@@ -1,4 +1,5 @@
 import { captureWithFingerprint } from '@fohte/service-kit/observability'
+import type { WorkflowRunCompletedEvent } from '@octokit/webhooks-types'
 import { errAsync, okAsync } from 'neverthrow'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -14,7 +15,10 @@ import type {
   WorkflowRunInput,
   WorkflowRunNotificationDeps,
 } from '#sources/github/handlers/workflow-run'
-import { buildWorkflowRunNotification } from '#sources/github/handlers/workflow-run'
+import {
+  buildWorkflowRunNotification,
+  extractWorkflowRunInput,
+} from '#sources/github/handlers/workflow-run'
 
 vi.mock('@fohte/service-kit/observability', () => ({
   captureWithFingerprint: vi.fn(),
@@ -42,6 +46,41 @@ const baseInput = (
   triggeringActor: 'ci-user',
   ...overrides,
 })
+
+// `undefined` overrides drop the key, as in a real delivery.
+const webhookInput = (workflowRun: Record<string, unknown>): WorkflowRunInput =>
+  extractWorkflowRunInput(
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- deliveries do not always match the declared payload type
+    JSON.parse(
+      JSON.stringify({
+        action: 'completed',
+        repository: {
+          full_name: 'example-owner/example-repo',
+          owner: { login: 'example-owner' },
+          name: 'example-repo',
+          default_branch: 'main',
+        },
+        workflow_run: {
+          id: 42,
+          workflow_id: 101,
+          name: 'CI',
+          path: '.github/workflows/ci.yml',
+          event: 'workflow_dispatch',
+          head_branch: 'main',
+          head_sha: 'b'.repeat(40),
+          head_commit: { message: 'fix: something\n\nlonger body' },
+          head_repository: { full_name: 'example-owner/example-repo' },
+          display_title: 'Manual CI',
+          actor: { login: 'ci-user' },
+          triggering_actor: { login: 'ci-user' },
+          html_url:
+            'https://github.com/example-owner/example-repo/actions/runs/42',
+          conclusion: 'failure',
+          ...workflowRun,
+        },
+      }),
+    ) as WorkflowRunCompletedEvent,
+  )
 
 const createDeps = (
   overrides: {
@@ -901,6 +940,123 @@ example-owner/example-repo の main で CI が失敗している。
       ),
     )
     expect(deps.githubClient.findPullRequestForCommit).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['missing', undefined],
+    ['null', null],
+  ])(
+    'omits the name for a workflow_dispatch run whose triggering_actor is %s',
+    async (_, triggeringActor) => {
+      const result = await buildWorkflowRunNotification(
+        webhookInput({ triggering_actor: triggeringActor }),
+        createDeps(),
+      )
+
+      expect(result._unsafeUnwrap()).toEqual(
+        expectedNotification(
+          'CI',
+          'example-owner/example-repo: CI が失敗',
+          [
+            ['Repository', 'example-owner/example-repo'],
+            ['起点の PR', 'なし'],
+            ['失敗箇所', '不明'],
+            ['トリガー', '手動実行'],
+          ],
+          `## なぜやるか
+
+example-owner/example-repo の main で CI が失敗している。
+
+- 起点の PR: なし
+- トリガー: 手動実行
+
+## やること
+
+失敗箇所を直す。
+
+- 失敗箇所: 不明
+- Run: https://github.com/example-owner/example-repo/actions/runs/42
+
+## 完了条件
+
+- [ ] main の CI が成功する`,
+        ),
+      )
+    },
+  )
+
+  it('uses the workflow path when the workflow name is null', async () => {
+    const result = await buildWorkflowRunNotification(
+      webhookInput({ name: null }),
+      createDeps(),
+    )
+
+    expect(result._unsafeUnwrap()).toEqual(
+      expectedNotification(
+        '.github/workflows/ci.yml',
+        'example-owner/example-repo: .github/workflows/ci.yml が失敗',
+        [
+          ['Repository', 'example-owner/example-repo'],
+          ['起点の PR', 'なし'],
+          ['失敗箇所', '不明'],
+          ['トリガー', '`@ci-user` が手動実行'],
+        ],
+        `## なぜやるか
+
+example-owner/example-repo の main で .github/workflows/ci.yml が失敗している。
+
+- 起点の PR: なし
+- トリガー: @ci-user が手動実行
+
+## やること
+
+失敗箇所を直す。
+
+- 失敗箇所: 不明
+- Run: https://github.com/example-owner/example-repo/actions/runs/42
+
+## 完了条件
+
+- [ ] main の .github/workflows/ci.yml が成功する`,
+      ),
+    )
+  })
+
+  it('uses the first commit message line when display_title is missing', async () => {
+    const result = await buildWorkflowRunNotification(
+      webhookInput({ event: 'pull_request', display_title: undefined }),
+      createDeps(),
+    )
+
+    expect(result._unsafeUnwrap()).toEqual(
+      expectedNotification(
+        'CI',
+        'example-owner/example-repo: CI が失敗',
+        [
+          ['Repository', 'example-owner/example-repo'],
+          ['起点の PR', 'fix: something'],
+          ['失敗箇所', '不明'],
+          ['トリガー', '`pull_request` 起因'],
+        ],
+        `## なぜやるか
+
+example-owner/example-repo の main で CI が失敗している。
+
+- 起点の PR: fix: something
+- トリガー: pull_request 起因
+
+## やること
+
+失敗箇所を直す。
+
+- 失敗箇所: 不明
+- Run: https://github.com/example-owner/example-repo/actions/runs/42
+
+## 完了条件
+
+- [ ] main の CI が成功する`,
+      ),
+    )
   })
 
   it('uses the display title and names the triggering event for other event types', async () => {

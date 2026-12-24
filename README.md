@@ -12,11 +12,13 @@ Only the following events are forwarded to Slack; everything else is acknowledge
 - **CI failures and cancellations on the default branch or configured branches** — `workflow_run` events where `action=completed`, `conclusion=failure` or `cancelled`, and the run is on the repository's default branch or matches `GITHUB_CI_ALERT_RULES`. Fork-originated runs and cancellations caused by a concurrency replacement are excluded. The notification is a Block Kit message with the failed or cancelled job/step and, when available, a link to the PR that introduced the change. A later successful run for the same repository, workflow, and branch folds earlier alerts.
 - **Renovate security PRs** — `pull_request` events where either the title ends with `[security]` or the head branch matches `renovate/*-vulnerability`. The original `opened` notification is edited in place on `closed`: green border while open, purple when merged, red when closed without merging.
 - **Sentry issue alerts** — Sentry `event_alert` webhooks where `action=triggered`. `issue` webhooks with `action=resolved` or `action=unresolved` fold or restore every matching notification among up to the 1,000 most recent Slack messages.
-- **Grafana alerts** — each firing or resolved alert is posted separately. Redeliveries with the same fingerprint and `startsAt` update the existing Slack message without creating another tq task; a later incident with the same fingerprint gets its own message and task.
+- **Grafana alerts** — each firing or resolved alert is posted separately. Redeliveries with the same fingerprint and `startsAt` update the existing Slack message without creating another tq task; a later incident of the same alert gets its own message and reuses the earlier tq task unless it is completed. Repeated Sentry issue alerts reuse their task in the same way; see [Alert task reuse](docs/architecture.md#alert-task-reuse).
 - **tq task status changes** — `task.status_changed` webhooks update the lower Slack attachment to `todo`, `completed`, `not planned`, or `duplicate of #N <title>` while preserving the source alert above it. The lookup searches the most recent 1,000 Slack channel messages.
 - **Mastodon urgent updates** — authenticated Mailpit messages with the Japanese or English urgent update subject dispatch `mastodon-urgent-patch-update.yml` in `fohte/infra` on `master`.
 
 CI, Sentry, and Grafana alert notifications include a `todo` status and a [tq task](https://github.com/fohte/tq) link in a separate attachment when task creation succeeds. Task creation is best-effort: if the tq API is unavailable, the source alert still posts without a tq attachment.
+
+A task whose alerts have all recovered and have not fired again for seven days is completed and commented on automatically; see [Closing recovered alert tasks](docs/architecture.md#closing-recovered-alert-tasks).
 
 ## Endpoints
 
@@ -45,7 +47,7 @@ CI, Sentry, and Grafana alert notifications include a `todo` status and a [tq ta
 | `SLACK_BOT_TOKEN`          | Yes         | —                                        | Slack bot token. Required scopes are listed in the Setup section.                                             |
 | `SLACK_CHANNEL`            | No          | `#infra_alert`                           | Slack channel ID or name to post to.                                                                          |
 | `SLACK_ACTIVITY_CHANNEL`   | No          | `#activity`                              | Slack channel ID or name reserved for upcoming GitHub activity notifications; not sent to by any handler yet. |
-| `TQ_API_URL`               | Yes         | —                                        | tq API base URL used to create tasks for CI, Sentry, and Grafana alerts.                                      |
+| `TQ_API_URL`               | Yes         | —                                        | tq API base URL used to create, complete, and comment on alert tasks.                                         |
 | `TQ_WEB_URL`               | No          | `https://tq.fohte.net`                   | tq web app base URL used to link created tasks in Slack.                                                      |
 | `PORT`                     | No          | `8080`                                   | HTTP listen port.                                                                                             |
 | `OCTO_STS_URL`             | Yes         | —                                        | octo-sts endpoint used to exchange an OIDC token for a short-lived GitHub App token.                          |
@@ -86,7 +88,7 @@ To run the service against real deliveries, these things need to be wired up.
 
    Expose the container behind HTTPS at a URL the webhook sources can reach.
 
-   Set `TQ_API_URL` to a tq API endpoint reachable from the container. webhook-hub sends `POST <TQ_API_URL>/api/tasks` without an authentication header. Set `TQ_WEB_URL` when the task links should use a different web app host.
+   Set `TQ_API_URL` to a tq API endpoint reachable from the container. webhook-hub sends `POST` requests to `<TQ_API_URL>/api/tasks`, `/api/tasks/<id>/complete`, and `/api/tasks/<id>/comments` without an authentication header. Set `TQ_WEB_URL` when the task links should use a different web app host.
 
 2. **Register the webhook on each source repository** (Settings → Webhooks):
    - Payload URL: `https://<your-host>/github`

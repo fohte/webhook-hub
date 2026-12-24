@@ -2,7 +2,8 @@ import { errAsync, okAsync } from 'neverthrow'
 import { describe, expect, it, vi } from 'vitest'
 
 import { setSourceAlertResolved } from '#plugins/tq/alert-source-appearance'
-import { TQ_ORIGINAL_CONTENT_KEY } from '#plugins/tq/alert-task'
+import { TQ_ORIGINAL_CONTENT_KEY } from '#plugins/tq/alert-task-snapshot'
+import { createSlackHistory } from '#plugins/tq/alert-task-test-support'
 import { TqApiError } from '#plugins/tq/tq-api-error'
 import type { TqClient } from '#plugins/tq/tq-client'
 import { SlackApiError, type SlackMessageContent } from '#slack'
@@ -13,6 +14,9 @@ import type { DispatchOutcome } from '#webhook-source'
 vi.mock('@fohte/service-kit/observability', () => ({
   captureWithFingerprint: vi.fn(),
 }))
+
+// Freeze the clock so recovery times recorded in metadata are deterministic.
+vi.useFakeTimers({ toFake: ['Date'] })
 
 const createNotifier = () => ({
   postMessage: vi
@@ -213,6 +217,32 @@ const expectedTqAttachment = {
   ],
 }
 
+const expectedTodoSentryContent = {
+  ...expectedSourceContent,
+  additionalAttachments: [expectedTqAttachment],
+  metadata: {
+    event_type: 'alert_task',
+    event_payload: {
+      sentry_issue_id: SENTRY_ISSUE_ID,
+      task_id: TQ_TASK_REF.id,
+      task_number: TQ_TASK_REF.number,
+      tq_task_status: 'todo',
+      tq_task_status_reason: 'none',
+    },
+  },
+}
+
+const expectedCreatedSentryContent = {
+  ...expectedTodoSentryContent,
+  metadata: {
+    event_type: 'alert_task',
+    event_payload: {
+      ...expectedTodoSentryContent.metadata.event_payload,
+      tq_task_created: true,
+    },
+  },
+}
+
 describe('dispatch', () => {
   it('posts a triggered event_alert and returns notified', async () => {
     const notifier = createNotifier()
@@ -241,9 +271,11 @@ describe('dispatch', () => {
               event_type: 'alert_task',
               event_payload: {
                 task_id: '11111111-1111-4111-8111-111111111111',
+                task_number: 7319,
                 sentry_issue_id: SENTRY_ISSUE_ID,
                 tq_task_status: 'todo',
                 tq_task_status_reason: 'none',
+                tq_task_created: true,
               },
             },
           },
@@ -422,13 +454,133 @@ describe('dispatch', () => {
           event_type: 'alert_task',
           event_payload: {
             task_id: '11111111-1111-4111-8111-111111111111',
+            task_number: 7319,
             sentry_issue_id: SENTRY_ISSUE_ID,
             tq_task_status: 'todo',
             tq_task_status_reason: 'none',
+            tq_task_created: true,
           },
         },
       ],
       updateCalls: [],
+    })
+  })
+
+  it.each([
+    {
+      state: 'open',
+      statuses: ['todo'],
+      taskCalls: [],
+      posted: expectedTodoSentryContent,
+    },
+    {
+      state: 'completed',
+      statuses: ['completed'],
+      taskCalls: [[expectedTaskRequest]],
+      posted: expectedCreatedSentryContent,
+    },
+    {
+      state: 'completed despite a newer todo notification',
+      statuses: ['todo', 'completed'],
+      taskCalls: [[expectedTaskRequest]],
+      posted: expectedCreatedSentryContent,
+    },
+  ])(
+    'handles a repeated alert whose earlier task is $state',
+    async ({ statuses, taskCalls, posted }) => {
+      const notifier = createNotifier()
+      const tqClient = createTqClient()
+      // The task number is readable only from the message text.
+      const earlier = statuses.map((status) => ({
+        ref: SENTRY_MESSAGE_REF,
+        eventPayload: {
+          sentry_issue_id: SENTRY_ISSUE_ID,
+          task_id: TQ_TASK_REF.id,
+          tq_task_status: status,
+        },
+        content: {
+          text: ISSUE_TITLE,
+          additionalAttachments: [{ text: expectedTqAttachment.text }],
+        },
+      }))
+      notifier.findMessagesByMetadata.mockImplementation(
+        (_eventType, matcher) =>
+          okAsync(earlier.filter((message) => matcher(message.eventPayload))),
+      )
+
+      const outcome = await dispatchOutcome(createContext(notifier, tqClient), {
+        resource: 'event_alert',
+        payload: issueAlertPayload(),
+      })
+
+      expect(
+        observeDispatch(
+          outcome,
+          tqClient.createTask.mock.calls,
+          notifier.postMessage.mock.calls,
+        ),
+      ).toEqual({
+        outcome: 'notified',
+        taskCalls,
+        postMessageCalls: [[posted]],
+      })
+    },
+  )
+
+  it('creates one task for simultaneous alerts of the same issue', async () => {
+    const notifier = createNotifier()
+    const history = createSlackHistory()
+    notifier.postMessage.mockImplementation(history.postMessage)
+    notifier.findMessagesByMetadata.mockImplementation(
+      history.findMessagesByMetadata,
+    )
+    const tqClient = createTqClient()
+    const ctx = createContext(notifier, tqClient)
+    const alert = { resource: 'event_alert', payload: issueAlertPayload() }
+
+    const outcomes = await Promise.all([
+      dispatchOutcome(ctx, alert),
+      dispatchOutcome(ctx, alert),
+    ])
+
+    expect(
+      observeDispatch(
+        outcomes,
+        tqClient.createTask.mock.calls,
+        notifier.postMessage.mock.calls,
+      ),
+    ).toEqual({
+      outcome: ['notified', 'notified'],
+      taskCalls: [[expectedTaskRequest]],
+      postMessageCalls: [
+        [expectedCreatedSentryContent],
+        [expectedTodoSentryContent],
+      ],
+    })
+  })
+
+  it('creates a task and posts when the reusable task lookup fails', async () => {
+    const notifier = createNotifier()
+    notifier.findMessagesByMetadata.mockReturnValue(
+      errAsync(new SlackApiError('history unavailable')),
+    )
+    const tqClient = createTqClient()
+
+    const outcome = await dispatchOutcome(createContext(notifier, tqClient), {
+      resource: 'event_alert',
+      payload: issueAlertPayload(),
+    })
+
+    expect(
+      observeDispatch(
+        outcome,
+        tqClient.createTask.mock.calls,
+        notifier.postMessage.mock.calls,
+      ),
+    ).toEqual({
+      outcome: 'notified',
+      taskCalls: [[expectedTaskRequest]],
+      postMessageCalls: [[expectedCreatedSentryContent]],
     })
   })
 
@@ -492,6 +644,38 @@ describe('dispatch', () => {
         [olderMessageRef, setSourceAlertResolved(olderContent, true)],
       ],
     })
+  })
+
+  it('drops the recovery time of a notification too large to fold when unresolved', async () => {
+    const history = createSlackHistory()
+    const notifier = createNotifier()
+    notifier.findMessagesByMetadata.mockImplementation(
+      history.findMessagesByMetadata,
+    )
+    notifier.updateMessage.mockImplementation(history.updateMessage)
+    const content: SlackMessageContent = {
+      text: ISSUE_TITLE,
+      metadata: {
+        event_type: 'alert_task',
+        event_payload: {
+          sentry_issue_id: SENTRY_ISSUE_ID,
+          note: 'x'.repeat(4_000),
+        },
+      },
+    }
+    await history.postMessage(content)
+
+    for (const action of ['resolved', 'unresolved']) {
+      await dispatchOutcome(createContext(notifier), {
+        resource: 'issue',
+        payload: { action, data: { issue: { id: SENTRY_ISSUE_ID } } },
+      })
+    }
+
+    expect(notifier.updateMessage.mock.calls.map(([, sent]) => sent)).toEqual([
+      setSourceAlertResolved(content, true),
+      content,
+    ])
   })
 
   it('restores the matching Sentry notification when an issue is unresolved', async () => {

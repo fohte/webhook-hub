@@ -2,6 +2,10 @@ import { errAsync, okAsync, ResultAsync } from 'neverthrow'
 import type { ZodType } from 'zod'
 
 import {
+  type CompleteTaskRequest,
+  CompleteTaskResponse,
+  type CreateTaskCommentRequest,
+  CreateTaskCommentResponse,
   type CreateTaskRequest,
   CreateTaskResponse,
   type CreateTaskResponse as CreateTaskResponseType,
@@ -15,6 +19,11 @@ export type TqTaskRef = Pick<CreateTaskResponseType, 'id' | 'number'>
 export interface TqClient {
   createTask(request: CreateTaskRequest): ResultAsync<TqTaskRef, TqApiError>
   findTaskByGithubUrl(url: string): ResultAsync<TqTaskRef | null, TqApiError>
+}
+
+export interface TqTaskCloser {
+  completeTask(taskId: string): ResultAsync<void, TqApiError>
+  addTaskComment(taskId: string, content: string): ResultAsync<void, TqApiError>
 }
 
 const TQ_REQUEST_TIMEOUT_MS = 10_000
@@ -47,6 +56,7 @@ const requestJson = <T>(
         new TqApiError(
           `TQ API returned HTTP ${String(response.status)}`,
           undefined,
+          response.status,
         ),
       )
     }
@@ -66,26 +76,45 @@ const requestJson = <T>(
 export const createTqClient = (
   apiUrl: string,
   fetchImpl: typeof fetch = fetch,
-): TqClient => {
+): TqClient & TqTaskCloser => {
   const apiBaseUrl = apiUrl.replace(/\/+$/, '')
   const tasksUrl = `${apiBaseUrl}/api/tasks`
+  const post = (body: unknown): RequestInit => ({
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-author': 'service:webhook-hub',
+    },
+    body: JSON.stringify(body),
+  })
 
   return {
     createTask(request) {
       return requestJson(
         fetchImpl,
         tasksUrl,
-        {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            'x-author': 'service:webhook-hub',
-          },
-          body: JSON.stringify(request),
-        },
+        post(request),
         CreateTaskResponse.pick({ id: true, number: true }),
         'TQ API returned an invalid task response',
       ).map(({ id, number }) => ({ id, number }))
+    },
+    completeTask(taskId) {
+      return requestJson(
+        fetchImpl,
+        `${tasksUrl}/${encodeURIComponent(taskId)}/complete`,
+        post({ statusReason: 'completed' } satisfies CompleteTaskRequest),
+        CompleteTaskResponse.pick({ id: true }),
+        'TQ API returned an invalid complete response',
+      ).map(() => undefined)
+    },
+    addTaskComment(taskId, content) {
+      return requestJson(
+        fetchImpl,
+        `${tasksUrl}/${encodeURIComponent(taskId)}/comments`,
+        post({ content } satisfies CreateTaskCommentRequest),
+        CreateTaskCommentResponse.pick({ id: true }),
+        'TQ API returned an invalid comment response',
+      ).map(() => undefined)
     },
     findTaskByGithubUrl(url) {
       const lookupUrl = `${apiBaseUrl}/api/github/link?url=${encodeURIComponent(url)}`

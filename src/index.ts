@@ -15,6 +15,7 @@ import { loadConfig } from '#config'
 import { createGitHubClient } from '#github-client'
 import { createGitHubWorkflowDispatcher } from '#github-workflow-dispatcher'
 import { logger } from '#logger'
+import { startAlertTaskCloser } from '#plugins/tq/alert-task-closer'
 import { createTqClient } from '#plugins/tq/tq-client'
 import { createApp } from '#server'
 import { createSlackNotifier } from '#slack'
@@ -89,6 +90,7 @@ const main = (): void => {
     sources,
     notifier,
   })
+  const alertTaskCloser = startAlertTaskCloser(notifier, tqClient)
   const server = serve({ fetch: app.fetch, port: config.port }, (info) => {
     logger.info({ port: info.port }, 'server_listening')
   })
@@ -115,6 +117,10 @@ const main = (): void => {
     {
       name: 'drain-webhook-dispatches',
       run: () => app.drainBackgroundDispatches(),
+    },
+    {
+      name: 'stop-alert-task-closer',
+      run: () => alertTaskCloser.stop(),
     },
   ]
   const observabilityHandle = observability

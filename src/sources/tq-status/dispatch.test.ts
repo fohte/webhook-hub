@@ -196,7 +196,7 @@ describe('dispatchTqTaskStatusChanged', () => {
       status: `${TASK_LINK} · todo`,
       color: '#2eb67d',
       reason: 'none',
-      extraMetadata: {},
+      extraMetadata: { tq_task_reopened_at: OCCURRED_AT },
     },
   ])('updates the lower attachment for $name', async (item) => {
     const { notifier, findMessagesByMetadata, updateMessage } = createNotifier()

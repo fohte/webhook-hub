@@ -4,11 +4,16 @@ import {
   encodeOriginalContent,
   isWithinSlackMetadataSizeLimit,
   replacePrimaryContent,
+  SOURCE_RESOLVED_AT_KEY,
   TQ_ORIGINAL_CONTENT_KEY,
   type TqOriginalContent,
   withoutOriginalContentSnapshot,
 } from '#plugins/tq/alert-task-snapshot'
-import type { SlackBlock, SlackMessageContent } from '#slack'
+import type {
+  SlackBlock,
+  SlackMessageContent,
+  SlackMessageMetadata,
+} from '#slack'
 import { escapeSlackMrkdwn } from '#slack-mrkdwn'
 
 const RESOLVED_SOURCE_COLOR = '#2eb67d'
@@ -81,33 +86,61 @@ const makeResolvedAppearance = (
   }
 }
 
+const unfoldSource = (content: SlackMessageContent): SlackMessageContent => {
+  let metadata = content.metadata
+  if (metadata === undefined) return content
+
+  let unresolved = content
+  const { [SOURCE_RESOLVED_AT_KEY]: resolvedAt, ...eventPayload } =
+    metadata.event_payload
+  if (resolvedAt !== undefined) {
+    metadata = { ...metadata, event_payload: eventPayload }
+    unresolved = { ...content, metadata }
+  }
+
+  const storedSnapshot = metadata.event_payload[TQ_ORIGINAL_CONTENT_KEY]
+  if (storedSnapshot === undefined) return unresolved
+  const original = decodeOriginalContent(storedSnapshot)
+  if (original === null) {
+    logger.warn(
+      { task_id: metadata.event_payload['task_id'] },
+      'tq_original_content_decode_failed',
+    )
+    return unresolved
+  }
+
+  return {
+    ...replacePrimaryContent(content, original),
+    metadata: {
+      ...metadata,
+      event_payload: withoutOriginalContentSnapshot(metadata.event_payload),
+    },
+  }
+}
+
+/**
+ * Resolving folds the message and records `resolvedAt`, even when the message
+ * cannot be folded. A time already recorded is kept. Unresolving removes it.
+ * A message without metadata is not changed by resolving.
+ */
 export const setSourceAlertResolved = (
   content: SlackMessageContent,
   resolved: boolean,
+  resolvedAt: string = new Date().toISOString(),
 ): SlackMessageContent => {
-  const metadata = content.metadata
-  if (metadata === undefined) return content
+  if (!resolved) return unfoldSource(content)
+  if (content.metadata === undefined) return content
 
-  const storedSnapshot = metadata.event_payload[TQ_ORIGINAL_CONTENT_KEY]
-  if (!resolved) {
-    if (storedSnapshot === undefined) return content
-    const original = decodeOriginalContent(storedSnapshot)
-    if (original === null) {
-      logger.warn(
-        { task_id: metadata.event_payload['task_id'] },
-        'tq_original_content_decode_failed',
-      )
-      return content
-    }
-
-    return {
-      ...replacePrimaryContent(content, original),
-      metadata: {
-        ...metadata,
-        event_payload: withoutOriginalContentSnapshot(metadata.event_payload),
-      },
-    }
+  const metadata: SlackMessageMetadata = {
+    ...content.metadata,
+    event_payload: {
+      ...content.metadata.event_payload,
+      [SOURCE_RESOLVED_AT_KEY]:
+        content.metadata.event_payload[SOURCE_RESOLVED_AT_KEY] ?? resolvedAt,
+    },
   }
+  const recorded = { ...content, metadata }
+  const storedSnapshot = metadata.event_payload[TQ_ORIGINAL_CONTENT_KEY]
 
   const original =
     storedSnapshot === undefined
@@ -118,7 +151,7 @@ export const setSourceAlertResolved = (
       { task_id: metadata.event_payload['task_id'] },
       'tq_original_content_decode_failed',
     )
-    return content
+    return recorded
   }
 
   const snapshot =
@@ -143,7 +176,7 @@ export const setSourceAlertResolved = (
       },
       'tq_original_content_snapshot_too_large',
     )
-    return content
+    return recorded
   }
 
   return {
