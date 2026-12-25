@@ -1,9 +1,7 @@
 import type { OctoStsTokenCache } from '@fohte/service-kit/octo-sts'
 import { errAsync, okAsync, ResultAsync } from 'neverthrow'
 
-import { BoundaryError } from '#errors'
-
-export class GitHubWorkflowDispatchError extends BoundaryError {}
+import { GitHubWorkflowDispatchError } from '#github-workflow-dispatch-error'
 
 const GITHUB_API_BASE = 'https://api.github.com'
 const GITHUB_API_VERSION = '2022-11-28'

@@ -34,28 +34,3 @@ export interface WebhookSource {
 
 /** Paths across sources must be unique; this is a precondition, not validated here. */
 export type WebhookSourceRegistry = readonly WebhookSource[]
-
-export type WebhookSourceRunResult =
-  | { status: 'unrecognized' }
-  | { status: 'unauthorized' }
-  | { status: 'dispatched'; context: SourceContext; outcome: DispatchOutcome }
-  | { status: 'error'; context: SourceContext; error: Error }
-
-export const runWebhookSource = async (
-  source: WebhookSource,
-  rawBody: string,
-  headers: WebhookHeaders,
-  payload: unknown,
-  notifier: SlackNotifier,
-): Promise<WebhookSourceRunResult> => {
-  const context = source.extractContext(headers)
-  if (context === null) return { status: 'unrecognized' }
-
-  const verified = await source.verify(rawBody, headers, context)
-  if (!verified) return { status: 'unauthorized' }
-
-  return source.dispatch(context, payload, notifier).match(
-    (outcome) => ({ status: 'dispatched', context, outcome }),
-    (error) => ({ status: 'error', context, error }),
-  )
-}

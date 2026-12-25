@@ -4,11 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { startAlertTaskCloser } from '#plugins/tq/alert-task-closer'
 import { createSlackHistory } from '#plugins/tq/alert-task-test-support'
-import {
-  TqApiError,
-  type TqClient,
-  type TqTaskCloser,
-} from '#plugins/tq/tq-client'
+import { TqApiError } from '#plugins/tq/tq-api-error'
+import type { TqClient, TqTaskCloser } from '#plugins/tq/tq-client'
 import type { SlackNotifier } from '#slack'
 import { dispatch as dispatchGrafana } from '#sources/grafana/dispatch'
 import { dispatch as dispatchSentry } from '#sources/sentry/dispatch'

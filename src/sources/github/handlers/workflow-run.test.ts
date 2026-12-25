@@ -8,7 +8,8 @@ import {
   GitHubAuthError,
   type GitHubClient,
 } from '#github-client'
-import { TqApiError, type TqClient } from '#plugins/tq/tq-client'
+import { TqApiError } from '#plugins/tq/tq-api-error'
+import type { TqClient } from '#plugins/tq/tq-client'
 import type { SlackBlock } from '#slack'
 import type {
   WorkflowRunInput,

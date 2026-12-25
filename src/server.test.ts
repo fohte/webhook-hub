@@ -2,10 +2,11 @@ import { captureWithFingerprint } from '@fohte/service-kit/observability'
 import { errAsync, okAsync, ResultAsync } from 'neverthrow'
 import { describe, expect, it, vi } from 'vitest'
 
-import { createApp, WebhookDispatchError } from '#server'
+import { createApp } from '#server'
 import { requestJson, requestText } from '#server-test-support'
 import type { SlackNotifier } from '#slack'
 import { SlackApiError } from '#slack'
+import { WebhookDispatchError } from '#webhook-dispatch-error'
 import type { DispatchOutcome, WebhookSource } from '#webhook-source'
 
 vi.mock('@fohte/service-kit/observability', () => ({
@@ -32,8 +33,8 @@ const createSource = (overrides: {
   path?: string
   acknowledgeBeforeDispatch?: boolean
   extractContext?: WebhookSource['extractContext']
-  verify: () => boolean
-  dispatch: () => ResultAsync<DispatchOutcome, SlackApiError>
+  verify: WebhookSource['verify']
+  dispatch: WebhookSource['dispatch']
 }): WebhookSource => ({
   name: overrides.name ?? 'dummy',
   path: overrides.path ?? '/dummy',
@@ -54,6 +55,12 @@ const observeDispatchReport = <TResult, TCaptures>(
   result: TResult,
   captureCalls: TCaptures,
 ) => ({ result, captureCalls })
+
+const observeCalls = <TResult, TVerify, TDispatch>(
+  result: TResult,
+  verifyCalls: TVerify,
+  dispatchCalls: TDispatch,
+) => ({ result, verifyCalls, dispatchCalls })
 
 describe('createApp', () => {
   it('responds to GET /healthz', async () => {
@@ -83,11 +90,10 @@ describe('createApp', () => {
     })
   })
 
-  it('returns 400 when required headers are missing', async () => {
-    const source = createSource({
-      verify: () => true,
-      dispatch: () => okAsync('notified'),
-    })
+  it('returns 400 without verifying or dispatching when required headers are missing', async () => {
+    const verify = vi.fn<WebhookSource['verify']>(() => true)
+    const dispatch = vi.fn<WebhookSource['dispatch']>(() => okAsync('notified'))
+    const source = createSource({ verify, dispatch })
     const app = createApp({ sources: [source], notifier: createNotifier() })
 
     const result = await requestJson(app, '/dummy', {
@@ -95,9 +101,38 @@ describe('createApp', () => {
       body: '{}',
     })
 
-    expect(result).toEqual({
-      status: 400,
-      body: { error: 'missing required headers' },
+    expect(
+      observeCalls(result, verify.mock.calls, dispatch.mock.calls),
+    ).toEqual({
+      result: { status: 400, body: { error: 'missing required headers' } },
+      verifyCalls: [],
+      dispatchCalls: [],
+    })
+  })
+
+  it('passes the raw body and context to verify and the parsed payload to dispatch', async () => {
+    const verify = vi.fn<WebhookSource['verify']>(() => true)
+    const dispatch = vi.fn<WebhookSource['dispatch']>(() => okAsync('notified'))
+    const source = createSource({ verify, dispatch })
+    const notifier = createNotifier()
+    const app = createApp({ sources: [source], notifier })
+    const context = { deliveryId: 'delivery-1', eventName: 'push' }
+
+    const result = await requestJson(app, '/dummy', {
+      method: 'POST',
+      headers: validHeaders,
+      body: '{"ok":true}',
+    })
+
+    const verifyCalls = verify.mock.calls.map(([rawBody, headers, ctx]) => [
+      rawBody,
+      headers.get('x-delivery'),
+      ctx,
+    ])
+    expect(observeCalls(result, verifyCalls, dispatch.mock.calls)).toEqual({
+      result: { status: 200, body: { ok: true, outcome: 'notified' } },
+      verifyCalls: [['{"ok":true}', 'delivery-1', context]],
+      dispatchCalls: [[context, { ok: true }, notifier]],
     })
   })
 

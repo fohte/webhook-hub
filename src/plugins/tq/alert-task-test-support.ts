@@ -2,12 +2,10 @@ import { gunzipSync } from 'node:zlib'
 
 import { okAsync, Result } from 'neverthrow'
 
-import { TQ_ORIGINAL_CONTENT_KEY } from '#plugins/tq/alert-task'
-import type {
-  SlackMessageContent,
-  SlackMessageRef,
-  SlackNotifier,
-} from '#slack'
+import { TQ_ORIGINAL_CONTENT_KEY } from '#plugins/tq/alert-task-snapshot'
+import type { SlackMessageContent, SlackNotifier } from '#slack'
+
+type SlackMessageRef = Parameters<SlackNotifier['updateMessage']>[0]
 
 export type DecodedSlackMessageContent = Omit<
   SlackMessageContent,

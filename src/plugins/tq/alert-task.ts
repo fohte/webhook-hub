@@ -20,8 +20,6 @@ import type {
 import { escapeSlackMrkdwn } from '#slack-mrkdwn'
 import { TODO_ALERT_COLOR } from '#sources/alert-colors'
 
-export { TQ_ORIGINAL_CONTENT_KEY } from '#plugins/tq/alert-task-snapshot'
-
 const COMPLETED_TQ_COLOR = '#8250df'
 const DISMISSED_TQ_COLOR = '#6b6e75'
 const TODO_TQ_COLOR = '#2eb67d'

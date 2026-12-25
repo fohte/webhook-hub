@@ -1,22 +1,19 @@
 import { errAsync, okAsync } from 'neverthrow'
 import { describe, expect, it, vi } from 'vitest'
 
-import {
-  addTqTaskStatus,
-  TQ_ORIGINAL_CONTENT_KEY,
-  type TqTaskStatusInfo,
-} from '#plugins/tq/alert-task'
+import { addTqTaskStatus, type TqTaskStatusInfo } from '#plugins/tq/alert-task'
+import { TQ_ORIGINAL_CONTENT_KEY } from '#plugins/tq/alert-task-snapshot'
 import {
   createSlackHistory,
   type DecodedSlackMessageContent,
   expectedTqOriginalContentSnapshot,
   normalizeTqOriginalContentSnapshot,
 } from '#plugins/tq/alert-task-test-support'
-import { TqApiError, type TqClient } from '#plugins/tq/tq-client'
+import { TqApiError } from '#plugins/tq/tq-api-error'
+import type { TqClient } from '#plugins/tq/tq-client'
 import {
   SlackApiError,
   type SlackMessageContent,
-  type SlackMessageRef,
   type SlackNotifier,
 } from '#slack'
 import { buildGrafanaAlertKey } from '#sources/grafana/alert-key'
@@ -28,6 +25,8 @@ import type { DispatchOutcome } from '#webhook-source'
 vi.mock('@fohte/service-kit/observability', () => ({
   captureWithFingerprint: vi.fn(),
 }))
+
+type SlackMessageRef = Parameters<SlackNotifier['updateMessage']>[0]
 
 const NOW = '2026-02-03T04:05:06.000Z'
 vi.useFakeTimers({ toFake: ['Date'], now: new Date(NOW) })

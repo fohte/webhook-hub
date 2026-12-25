@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from 'vitest'
 
 import type { GitHubClient } from '#github-client'
 import { TQ_ORIGINAL_CONTENT_KEY } from '#plugins/tq/alert-task-snapshot'
-import { TqApiError, type TqClient } from '#plugins/tq/tq-client'
+import { TqApiError } from '#plugins/tq/tq-api-error'
+import type { TqClient } from '#plugins/tq/tq-client'
 import {
   SlackApiError,
   type SlackHistorySearchOptions,

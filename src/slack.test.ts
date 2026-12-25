@@ -1,13 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
-  buildPayload,
   createSlackNotifier,
   SlackApiError,
   type SlackBlock,
   type SlackMessageContent,
   SlackMissingScopesError,
 } from '#slack'
+import { buildPayload } from '#slack-message-content'
 
 const {
   conversationsList,

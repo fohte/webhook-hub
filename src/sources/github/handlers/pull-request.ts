@@ -4,6 +4,7 @@ import type {
 } from '@octokit/webhooks-types'
 
 import { escapeSlackMrkdwn } from '#slack-mrkdwn'
+import { isSecurityPullRequest } from '#sources/github/handlers/security-pull-request'
 import type {
   ThirdPartyActivityInput,
   ThirdPartyActivityNotification,
@@ -33,9 +34,6 @@ export interface PullRequestNotification {
   state: PullRequestState
 }
 
-const SECURITY_TITLE_SUFFIX = /\[security\]\s*$/
-const RENOVATE_VULN_BRANCH = /^renovate\/.*-vulnerability$/
-
 const STATE_COLOR: Record<PullRequestState, string> = {
   opened: '#36a64f',
   merged: '#6f42c1',
@@ -56,10 +54,6 @@ export const extractPullRequestInput = (
         ? 'merged'
         : 'closed',
 })
-
-export const isSecurityPullRequest = (input: PullRequestInput): boolean =>
-  SECURITY_TITLE_SUFFIX.test(input.title) ||
-  RENOVATE_VULN_BRANCH.test(input.branch)
 
 export const buildPullRequestNotification = (
   input: PullRequestInput,
