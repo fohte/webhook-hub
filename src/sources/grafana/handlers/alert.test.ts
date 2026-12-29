@@ -303,7 +303,7 @@ describe('buildGrafanaAlertNotification', () => {
     ['DatasourceNoData', undefined],
     ['DatasourceNoData', ''],
   ])(
-    'ignores summary for %s alerts when rulename is missing or empty',
+    'ignores summary for %s alerts when rulename is %j',
     (alertName, ruleName) => {
       expect(
         buildGrafanaAlertNotification({
