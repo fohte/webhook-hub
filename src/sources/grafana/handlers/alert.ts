@@ -38,6 +38,27 @@ const truncate = (value: string, maxLength: number): string =>
 const normalizeTaskText = (value: string, maxLength: number): string =>
   truncate(value.replace(/\s+/gu, ' ').trim(), maxLength)
 
+const renderDataSourceSummary = (
+  alertName: 'DatasourceError' | 'DatasourceNoData',
+  ruleName: string | undefined,
+): string | undefined => {
+  if (ruleName === undefined) return undefined
+
+  const message =
+    alertName === 'DatasourceError'
+      ? 'のクエリが失敗しています'
+      : 'のデータがありません'
+  const prefix = 'アラートルール「'
+  const normalizedRuleName = normalizeTaskText(
+    ruleName,
+    500 - prefix.length - message.length - 1,
+  )
+
+  return normalizedRuleName === ''
+    ? undefined
+    : `${prefix}${normalizedRuleName}」${message}`
+}
+
 const renderTaskDetails = (
   details: Array<[string, string]>,
   maxLength: number,
@@ -206,7 +227,10 @@ export const buildGrafanaAlertNotification = (
   alert: GrafanaAlert,
 ): GrafanaAlertNotification => {
   const alertName = alert.labels['alertname'] ?? 'Grafana alert'
-  const rawSummary = alert.annotations['summary']
+  const rawSummary =
+    alertName === 'DatasourceError' || alertName === 'DatasourceNoData'
+      ? renderDataSourceSummary(alertName, alert.labels['rulename'])
+      : alert.annotations['summary']
   const summary =
     rawSummary === undefined || rawSummary === ''
       ? undefined

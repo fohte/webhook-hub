@@ -174,6 +174,188 @@ describe('buildGrafanaAlertNotification', () => {
     })
   })
 
+  it('uses a rule-specific query failure summary for DatasourceError alerts', () => {
+    const summary = 'アラートルール「Worker queue」のクエリが失敗しています'
+
+    expect(
+      buildGrafanaAlertNotification({
+        status: 'firing',
+        labels: {
+          alertname: 'DatasourceError',
+          rulename: 'Worker queue',
+        },
+        annotations: {
+          summary: 'Worker queue crossed its threshold',
+          Error: 'query timed out',
+        },
+        fingerprint: 'fp-datasource-error',
+        startsAt: '2026-05-06T00:00:00Z',
+      }),
+    ).toEqual({
+      alertName: 'DatasourceError',
+      content: {
+        text: `DatasourceError\n${summary}`,
+        color: '#d73a49',
+        blocks: [
+          {
+            type: 'header',
+            text: { type: 'plain_text', text: 'DatasourceError' },
+          },
+          {
+            type: 'section',
+            text: { type: 'mrkdwn', text: summary },
+          },
+        ],
+        username: 'Grafana',
+        iconUrl: 'https://grafana.com/static/assets/img/fav32.png',
+      },
+      task: {
+        title: summary,
+        description: [
+          '## なぜやるか',
+          '',
+          summary,
+          '',
+          '- 開始: 2026-05-06 09:00 JST',
+          '- rulename: Worker queue',
+          '',
+          '⚠ ルールのクエリが失敗している',
+          '',
+          '```',
+          'query timed out',
+          '```',
+          '',
+          '## やること',
+          '',
+          'グラフで状況を確かめ、原因を取り除く。',
+          '',
+          '## 完了条件',
+          '',
+          '- [ ] アラートが resolved になる',
+        ].join('\n'),
+        context: 'personal',
+        labels: ['alert/grafana'],
+      },
+      status: 'firing',
+    })
+  })
+
+  it('uses a rule-specific no-data summary for DatasourceNoData alerts', () => {
+    const summary = 'アラートルール「Worker queue」のデータがありません'
+
+    expect(
+      buildGrafanaAlertNotification({
+        status: 'firing',
+        labels: {
+          alertname: 'DatasourceNoData',
+          rulename: 'Worker queue',
+        },
+        annotations: { summary: 'Worker queue crossed its threshold' },
+        fingerprint: 'fp-datasource-no-data',
+        startsAt: '2026-05-06T00:00:00Z',
+      }),
+    ).toEqual({
+      alertName: 'DatasourceNoData',
+      content: {
+        text: `DatasourceNoData\n${summary}`,
+        color: '#d73a49',
+        blocks: [
+          {
+            type: 'header',
+            text: { type: 'plain_text', text: 'DatasourceNoData' },
+          },
+          {
+            type: 'section',
+            text: { type: 'mrkdwn', text: summary },
+          },
+        ],
+        username: 'Grafana',
+        iconUrl: 'https://grafana.com/static/assets/img/fav32.png',
+      },
+      task: {
+        title: summary,
+        description: [
+          '## なぜやるか',
+          '',
+          summary,
+          '',
+          '- 開始: 2026-05-06 09:00 JST',
+          '- rulename: Worker queue',
+          '',
+          '## やること',
+          '',
+          'グラフで状況を確かめ、原因を取り除く。',
+          '',
+          '## 完了条件',
+          '',
+          '- [ ] アラートが resolved になる',
+        ].join('\n'),
+        context: 'personal',
+        labels: ['alert/grafana'],
+      },
+      status: 'firing',
+    })
+  })
+
+  it.each([
+    ['DatasourceError', undefined],
+    ['DatasourceError', ''],
+    ['DatasourceNoData', undefined],
+    ['DatasourceNoData', ''],
+  ])(
+    'ignores summary for %s alerts when rulename is %j',
+    (alertName, ruleName) => {
+      expect(
+        buildGrafanaAlertNotification({
+          status: 'firing',
+          labels: {
+            alertname: alertName,
+            ...(ruleName === undefined ? {} : { rulename: ruleName }),
+          },
+          annotations: { summary: 'A misleading threshold summary' },
+          fingerprint: 'fp-datasource-alert',
+          startsAt: '2026-05-06T00:00:00Z',
+        }),
+      ).toEqual({
+        alertName,
+        content: {
+          text: alertName,
+          color: '#d73a49',
+          blocks: [
+            {
+              type: 'header',
+              text: { type: 'plain_text', text: alertName },
+            },
+          ],
+          username: 'Grafana',
+          iconUrl: 'https://grafana.com/static/assets/img/fav32.png',
+        },
+        task: {
+          title: alertName,
+          description: [
+            '## なぜやるか',
+            '',
+            alertName,
+            '',
+            '- 開始: 2026-05-06 09:00 JST',
+            ...(ruleName === undefined ? [] : [`- rulename: ${ruleName}`]),
+            '',
+            '## やること',
+            '',
+            'グラフで状況を確かめ、原因を取り除く。',
+            '',
+            '## 完了条件',
+            '',
+            '- [ ] アラートが resolved になる',
+          ].join('\n'),
+          context: 'personal',
+          labels: ['alert/grafana'],
+        },
+        status: 'firing',
+      })
+    },
+  )
+
   it('limits the alertname fallback title to 500 characters', () => {
     const alertName = 'Queue'.repeat(101)
     const expectedTaskTitle = `${'Queue'.repeat(99)}Queu…`
